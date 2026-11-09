@@ -367,3 +367,247 @@ class Schedule(Base):
     stop_after = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+# ---------------------------------------------------------------------------
+# 注册机（1.16.0 新增；REG_ENABLED=0 时不产生任何行为差异）
+#
+# 设计取向：所有表都只描述「事实与状态」，不描述「平台」。接码平台差异全部
+# 收在 sms_providers.spec_json 里，代理差异收在 proxy_endpoints 里 —— 上新平台
+# / 换供应商只需要改一行数据，不改代码，也就不需要发版。
+# ---------------------------------------------------------------------------
+
+
+class ProxyEndpoint(Base):
+    """注册机出口代理池中的一条代理。
+
+    为什么单独建表而不是放 SystemSetting：代理是**会被逐个淘汰**的资源，
+    需要各自记录成功率、延迟、冷却到期时间，并支持轮换策略按权重挑选。
+    键值配置做不到这些。
+    """
+
+    __tablename__ = "proxy_endpoints"
+    __table_args__ = (
+        # 选池热路径：每次取号前都要「按启用 + 健康度 + 冷却到期」过滤一遍。
+        Index("ix_proxy_enabled_health", "enabled", "health"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    #: 归一化后的完整 URL（含认证信息），唯一键用于导入去重。
+    url = Column(String(500), nullable=False, unique=True)
+    scheme = Column(String(12), default="http")  # http | https | socks5
+    host = Column(String(200), default="")
+    port = Column(Integer, default=0)
+    username = Column(String(160), default="")
+    password = Column(String(300), default="")
+    label = Column(String(120), default="")
+    #: 归属地/机房备注，纯人工标注，用于排障时判断「是不是同一批 IP」。
+    region = Column(String(120), default="")
+    #: 权重（least_used / weighted 策略使用）。
+    weight = Column(Integer, default=1)
+    enabled = Column(Integer, default=1)  # 0/1
+    #: healthy | unknown | dead
+    health = Column(String(16), default="unknown")
+    ok_count = Column(Integer, default=0)
+    fail_count = Column(Integer, default=0)
+    #: 连续失败次数（成功后清零）——指数退避冷却的基数。
+    fail_streak = Column(Integer, default=0)
+    latency_ms = Column(Integer, nullable=True)
+    #: 体检时观测到的真实出口 IP（仅当配置了回显地址时才有）。
+    exit_ip = Column(String(64), default="")
+    last_error = Column(String(300), default="")
+    last_check_at = Column(DateTime, nullable=True)
+    #: 冷却到期时间：此刻之前不参与挑选。
+    cool_until = Column(DateTime, nullable=True)
+    #: 最近一次被挑选的时间（least_used / round_robin 依据）。
+    last_used_at = Column(DateTime, nullable=True)
+    use_count = Column(Integer, default=0)
+    #: 代理形态，决定「一个号怎么拿到独占出口」：
+    #:   static —— 一条地址一个出口，最省事，也最容易撞号；
+    #:   tunnel —— 一个固定入口，后端换 IP；独占出口要靠会话后缀（见 session_tpl）；
+    #:   api    —— 提取式（一次性 ip:port + TTL），过期即废，见 expire_at。
+    #: 存成字符串而不是枚举：以后加形态不用改库。
+    kind = Column(String(16), default="static")
+    #: 隧道型的会话模板，`{sid}` 会在取号时替换成该号专属的会话标识，
+    #: 例：`http://u-session-{sid}:p@gw.example.com:8080`。
+    #: 空模板的 tunnel 行等价于 static（所有号共享一个出口），会在面板上标注出来。
+    session_tpl = Column(String(300), default="")
+    #: 提取式代理的到期时刻。过期后不再参与挑选（不等体检，见
+    #: `proxy_pool.prune_expired`）—— 拿一条已经失效的 IP 去注册，
+    #: 失败原因会表现为「登录链超时」，非常难查。
+    expire_at = Column(DateTime, nullable=True)
+    #: 来源行的 id（手工导入为空）。用于「这批代理是哪次拉取来的」排障。
+    source_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class ProxySource(Base):
+    """动态代理池的**提取源**：怎么拉、怎么解析、多久拉一次。
+
+    为什么要建表而不是读环境变量：一个池子往往同时挂两三家服务商，
+    各有各的提取接口与字段名，还要各自记「上次拉了多少、错在哪」。
+    这些是会被逐个调整的运行态数据，不是部署常量。
+    """
+
+    __tablename__ = "proxy_sources"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(120), nullable=False, unique=True)
+    enabled = Column(Integer, default=1)
+    #: 提取接口（GET）。允许带查询串，认证走 headers。
+    pull_url = Column(String(800), default="")
+    #: 额外请求头，JSON 对象文本（如 {"Authorization": "Bearer xxx"}）。
+    pull_headers = Column(Text, default="{}")
+    #: txt（一行一条）| json（按 json_path 取数组）
+    fmt = Column(String(8), default="txt")
+    #: json 形态下的取值路径，如 `data.list`；留空表示整个响应就是目标。
+    json_path = Column(String(200), default="")
+    #: json 是对象数组时的字段名映射。
+    ip_field = Column(String(60), default="")
+    port_field = Column(String(60), default="")
+    user_field = Column(String(60), default="")
+    pass_field = Column(String(60), default="")
+    #: 给裸 ip:port 补的协议（http / socks5 …），留空按 http 处理。
+    scheme = Column(String(12), default="")
+    #: 拉回来的行统一打的标签/归属地，便于在列表里分辨来源。
+    label = Column(String(120), default="")
+    region = Column(String(120), default="")
+    #: 单次最多灌入多少条（0=不限）。服务商按量计费时用它兜住上限。
+    count_limit = Column(Integer, default=0)
+    #: 拉取周期（秒）。0 = 只允许手动「立即拉取」。
+    interval_s = Column(Integer, default=180)
+    #: 拉回来的代理有效期（秒）。0 = 不限（用服务商给的 TTL 就别填 0）。
+    ttl_s = Column(Integer, default=0)
+    last_pull_at = Column(DateTime, nullable=True)
+    last_ok = Column(Integer, default=0)
+    last_total = Column(Integer, default=0)
+    last_added = Column(Integer, default=0)
+    last_error = Column(String(300), default="")
+    ok_count = Column(Integer, default=0)
+    fail_count = Column(Integer, default=0)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class SmsProvider(Base):
+    """一个接码平台的配置。
+
+    `spec_json` 是完整的声明式描述（端点、鉴权、字段映射、正则、限流），
+    代码侧只有一个通用实现去执行它。这样「换平台」= 改这张表的一行，
+    不需要改代码、不需要发版 —— 也是本项目能对接任意平台的前提。
+    """
+
+    __tablename__ = "sms_providers"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(120), nullable=False, unique=True)
+    #: generic（spec 驱动）| manual（人工填码，内置兜底，不可删）
+    kind = Column(String(16), default="generic")
+    enabled = Column(Integer, default=1)  # 0/1
+    #: 完整 spec（JSON 文本）。存文本而不是 JSON 列，是为了兼容 mysql/sqlite。
+    spec_json = Column(Text, default="")
+    #: API Token（明文存放于本地 sqlite，与 accounts.auth_json 同级信任域；
+    #: 接口返回一律掩码）。
+    token = Column(String(500), default="")
+    #: unknown | ok | error
+    state = Column(String(16), default="unknown")
+    fail_streak = Column(Integer, default=0)
+    #: 熔断到期时间（连续失败后暂停使用）。
+    cool_until = Column(DateTime, nullable=True)
+    ok_count = Column(Integer, default=0)
+    fail_count = Column(Integer, default=0)
+    last_error = Column(String(300), default="")
+    last_probe_at = Column(DateTime, nullable=True)
+    last_probe_ms = Column(Integer, nullable=True)
+    last_probe_msg = Column(String(300), default="")
+    #: 该平台预设的接码项目/卡池 ID（前端下拉默认值）。
+    default_project_id = Column(String(64), default="")
+    default_engine = Column(String(16), default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class SmsCall(Base):
+    """一次接码平台调用的留痕。
+
+    存在的唯一理由：接码平台改字段/改返回结构是常态，出事时必须有
+    「当时到底返回了什么」的第一手证据，否则只能靠猜。
+    `resp_head` 已脱敏（只留前 512 字节，且 token 字段被抹掉）。
+    """
+
+    __tablename__ = "sms_calls"
+    __table_args__ = (
+        Index("ix_smscalls_provider", "provider_id", "created_at"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    provider_id = Column(Integer, nullable=False, index=True)
+    provider_name = Column(String(120), default="")
+    #: list_projects | get_phone | get_code | release | probe
+    action = Column(String(24), default="")
+    ok = Column(Integer, default=0)  # 0/1
+    status_code = Column(Integer, nullable=True)
+    elapsed_ms = Column(Integer, nullable=True)
+    #: http | business | parse | timeout | network | config
+    error_kind = Column(String(24), default="")
+    error_msg = Column(String(300), default="")
+    phone_masked = Column(String(32), default="")
+    #: 返回体前 512 字节（脱敏）。
+    resp_head = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+
+class RegisterBatch(Base):
+    """一次批量注册任务。"""
+
+    __tablename__ = "register_batches"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    #: 对应 jobrunner 的 job id（进度快照另存内存）。
+    job_id = Column(String(64), default="", index=True)
+    #: 接码平台回退链（JSON 数组，按顺序尝试）。
+    provider_chain = Column(Text, default="")
+    #: 本次参数快照（数量、并发、代理策略、卡类型…），便于复现。
+    options_json = Column(Text, default="")
+    total = Column(Integer, default=0)
+    success = Column(Integer, default=0)
+    failed = Column(Integer, default=0)
+    #: running | finished | failed | stopped
+    status = Column(String(16), default="running")
+    #: 汇总（成功号列表、失败归因 Top）。
+    summary_json = Column(Text, default="")
+    started_at = Column(DateTime, default=datetime.utcnow, index=True)
+    finished_at = Column(DateTime, nullable=True)
+
+
+class RegisterItem(Base):
+    """批量注册里的一个号（一行一号，失败也留痕）。"""
+
+    __tablename__ = "register_items"
+    __table_args__ = (
+        Index("ix_regitems_batch", "batch_id", "id"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    batch_id = Column(Integer, nullable=False, index=True)
+    idx = Column(Integer, default=0)
+    #: 138****1234（永不存完整号码：这张表会被导出给运营看）。
+    phone_masked = Column(String(32), default="")
+    provider_name = Column(String(120), default="")
+    proxy_label = Column(String(160), default="")
+    #: 当前/最终步骤名（select_proxy / get_phone / start_login / send_sms /
+    #: poll_code / verify / store / done）。
+    step = Column(String(32), default="")
+    ok = Column(Integer, default=0)  # 0/1
+    error_kind = Column(String(32), default="")
+    error_msg = Column(String(300), default="")
+    #: 成功入库后的账号（未成功则为空）。
+    account_id = Column(Integer, nullable=True)
+    uid = Column(String(64), default="")
+    #: 本号的尝试次数与失败过程（JSON 数组）。
+    attempts = Column(Integer, default=1)
+    trace_json = Column(Text, default="")
+    duration_ms = Column(Integer, default=0)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    finished_at = Column(DateTime, nullable=True)

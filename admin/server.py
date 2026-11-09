@@ -211,6 +211,10 @@ if os.getenv("WORKBUDDY_ANDROID") != "1":
     app.include_router(app_source.router)
 app.include_router(login_router.router)
 app.include_router(releases.router)
+# 注册机（代理池 + 接码平台 + 批量注册）：默认关闭，ADMIN_REG_ENABLED=1 才可用。
+# 挂在 public_router 之前 —— 它的每条路由都要求后台登录态，不能被公开前缀带偏。
+from admin.routers import register as register_router
+app.include_router(register_router.router)
 # 自助上传页（无需后台登录态）：复刻 WorkBuddy 手机号登录页，
 # 让「发给朋友」这一诉求成立 —— 对方不需要知道后台口令。
 app.include_router(login_router.public_router)
@@ -311,6 +315,28 @@ def _startup():
             resume()
         except Exception:
             logger.exception("恢复登录后自动任务失败（不影响服务启动）")
+
+        # 代理池定时体检。默认关闭（REG_PROXY_CHECK_INTERVAL=0），开启后按周期
+        # 并发探测出口是否还能出网 —— 探测只发一个 HTTP 请求，不带任何账号信息。
+        try:
+            from admin import proxy_health
+            if settings.REG_ENABLED and settings.REG_PROXY_CHECK_INTERVAL > 0:
+                proxy_health.start()
+                logger.info("代理池体检线程已启动：每 %ss 一轮",
+                            settings.REG_PROXY_CHECK_INTERVAL)
+        except Exception:
+            logger.exception("代理池体检线程启动失败（不影响服务启动）")
+
+        # 动态池补货线程：按每个提取源自己的 `interval_s` 拉新 IP 灌进池子。
+        # 只负责「补货」，不负责挑选与体检 —— 那是 proxy_pool / proxy_health 的事。
+        try:
+            from admin import proxy_source
+            if settings.REG_ENABLED and settings.REG_PROXY_PULL_INTERVAL > 0:
+                proxy_source.start()
+                logger.info("动态池补货线程已启动：每 %ss 检查一次提取源",
+                            settings.REG_PROXY_PULL_INTERVAL)
+        except Exception:
+            logger.exception("动态池补货线程启动失败（不影响服务启动）")
 
 
 def _get_stored_hash() -> str:

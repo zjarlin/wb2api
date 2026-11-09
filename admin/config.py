@@ -237,5 +237,54 @@ class Settings:
     _raw_cors = os.getenv("ADMIN_CORS_ORIGINS", "*")
     CORS_ORIGINS = [o.strip() for o in _raw_cors.split(",") if o.strip()] or ["*"]
 
+    # ---------- 注册机（代理池 + 接码 + 批量注册）----------
+    #: 总开关。默认 **关闭**：老部署升级上来后行为一字不变，新端点一律 403。
+    #: 打开方式：`ADMIN_REGISTER_ENABLED=1`（或后台「运行时配置」里改，热生效）。
+    REG_ENABLED = os.getenv("ADMIN_REGISTER_ENABLED", "0") == "1"
+    #: 单批次最大注册数。上限存在的意义：注册是**烧钱**操作（每个号一次短信），
+    #: 一次手滑填 500 会直接把接码平台余额打空。
+    REG_MAX_COUNT = int(os.getenv("ADMIN_REGISTER_MAX_COUNT", "50"))
+    #: 同时在途的注册号数量上限。每个在途号会占用一个上游并发名额
+    #: （`wb_login.MAX_CONCURRENT_UPSTREAM`=8），这里留足余量给网关本身。
+    REG_MAX_CONCURRENT = int(os.getenv("ADMIN_REGISTER_MAX_CONCURRENT", "2"))
+    #: 单号失败后的重试次数（不含首次）。
+    REG_MAX_RETRIES = int(os.getenv("ADMIN_REGISTER_MAX_RETRIES", "2"))
+    #: 等验证码的总时长（秒）与轮询间隔（秒）。
+    REG_CODE_TIMEOUT = int(os.getenv("ADMIN_REGISTER_CODE_TIMEOUT", "60"))
+    REG_CODE_POLL = int(os.getenv("ADMIN_REGISTER_CODE_POLL", "5"))
+    #: 同批次相邻号之间的最小间隔（秒），避免一次性打满上游风控。
+    REG_INTERVAL_BETWEEN = float(os.getenv("ADMIN_REGISTER_INTERVAL", "3"))
+    #: 代理池体检周期（秒）与体检地址。体检地址只用来验证「代理能否出网」，
+    #: 不携带任何账号信息，也不打上游登录接口。
+    REG_PROXY_CHECK_INTERVAL = int(os.getenv("ADMIN_REGISTER_PROXY_CHECK_INTERVAL", "300"))
+    REG_PROXY_CHECK_URL = os.getenv("ADMIN_REGISTER_PROXY_CHECK_URL",
+                                    "https://www.workbuddy.cn/")
+    #: 出口 IP 回显地址（可选）。配了就在体检时顺带记录代理的真实出口 IP，
+    #: 方便判断「导入的 20 条代理是不是同一个机房」。留空则不查。
+    REG_PROXY_IP_URL = os.getenv("ADMIN_REGISTER_PROXY_IP_URL", "")
+    #: 动态提取源的拉取超时（秒）。提取接口通常很快，超时给长了没意义。
+    REG_PROXY_PULL_TIMEOUT = float(os.getenv("ADMIN_REGISTER_PROXY_PULL_TIMEOUT", "15"))
+    #: 补货线程的调度粒度（秒）。注意这**不是**拉取周期 —— 每个提取源自己
+    #: 有 `interval_s`，这里只是「多久检查一次有没有源到点了」。
+    #: 给 30s 的理由：请求级动态池的 TTL 常常只有 60s，粒度太粗会晚一批。
+    REG_PROXY_PULL_INTERVAL = int(os.getenv("ADMIN_REGISTER_PROXY_PULL_INTERVAL", "30"))
+    #: 接码平台默认超时（秒），可被每家 spec 的 `limits` 覆盖。
+    REG_SMS_CONNECT_TIMEOUT = float(os.getenv("ADMIN_REGISTER_SMS_CONNECT_TIMEOUT", "10"))
+    REG_SMS_READ_TIMEOUT = float(os.getenv("ADMIN_REGISTER_SMS_READ_TIMEOUT", "25"))
+    #: 注册成功的号的命名前缀：最终名为 `<前缀><号码后4位>`（如 `reg-1234`），
+    #: 方便在账号列表里一眼分辨「这是批量注册来的」。
+    REG_NAME_PREFIX = os.getenv("ADMIN_REGISTER_NAME_PREFIX", "reg-")
+    #: 注册成功后是否立刻同步该号资源（积分/模型目录），等价于后台点「刷新」。
+    REG_AUTO_SYNC = os.getenv("ADMIN_REGISTER_AUTO_SYNC", "1") != "0"
+    #: 人工填码收件箱路径。留空 = `<项目根>/data/sms-inbox.txt`。
+    #: 服务端把它指到 `/opt/wb2api/data/` —— 应用目录在 systemd `ProtectSystem=full`
+    #: 下只读，写 `/opt/wb2api/app/data/` 会直接 PermissionError（踩过）。
+    REG_INBOX_PATH = os.getenv("ADMIN_REGISTER_INBOX", "")
+    #: 「虚拟号段」的判据（逗号分隔三位前缀）。留空用内置默认表
+    #: `170,171,162,165,167`。做成可配的原因：不同卡池对虚拟的定义不一样 ——
+    #: 实测疾驰 139372 池里 162/165/170/171/175/191/192 全被上游当虚拟，
+    #: 而另一个池子里 162 可能是真实体卡。改这里立刻生效，不用重启。
+    REG_VIRTUAL_PREFIXES = os.getenv("ADMIN_REGISTER_VIRTUAL_PREFIXES", "")
+
 
 settings = Settings()

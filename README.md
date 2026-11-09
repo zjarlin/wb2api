@@ -20,6 +20,7 @@
 | 使用记录与日志 | 按 Key、账号、模型、端点查询用量、token、耗时及错误，查看趋势和汇总 |
 | 客户端参数与同步 | 管理客户端版本/请求参数档案，将本机配置与账号同步到其他部署 |
 | 本地客户端 | Windows EXE、Android APK 自动进入工作台，后台运行、局域网接入、更新公告和可选升级 |
+| 注册机 | 代理池（固定 / 隧道 / 提取）、接码平台向导、批量注册与失败归因；默认关闭 |
 
 
 ## 阅读导航
@@ -32,6 +33,7 @@
 - [账号管理与日常使用](#账号管理与日常使用)
 - [模型配置与模型分组](#模型配置与模型分组)
 - [自动化与定时任务](#自动化与定时任务)
+- [注册机](#注册机)
 - [API 接入与客户端配置](#api-接入与客户端配置)
 - [管理接口总览](#管理接口总览)
 - [环境变量](#环境变量)
@@ -117,13 +119,22 @@ wb2api/
 │   ├── jobrunner.py             # 批量后台任务与进度
 │   ├── client_profile.py       # 客户端参数档案
 │   ├── turing_token.py          # 设备 token 提供器
-│   ├── routers/                 # 账号、Key、分组、模型、代理、任务等 HTTP 路由
-│   └── static/                  # 管理界面、/join、主题与本地前端资源
-│       ├── index.html / join.html
-│       ├── console.css / theme.js
-│       ├── filter-combobox.js   # 用量日志的自定义搜索下拉
-│       ├── desktop.js          # 桌面桥接与更新公告交互
-│       └── vendor/             # 本地样式、字体及第三方前端资源
+│   ├── proxy_pool.py            # 出口池：固定 / 隧道 / 提取三形态、租约与冷却
+│   ├── proxy_source.py          # 动态提取源：定时补货、解析与整批丢弃
+│   ├── proxy_health.py          # 出口体检：真实 IP、延迟与可达性
+│   ├── sms_provider.py          # 接码平台适配层（声明式 spec 驱动）
+│   ├── sms_templates.py         # 接码平台模板：疾驰 / 表单体 / JSON / 人工填码
+│   ├── register_env.py          # 注册环境：UA、语言与号段判定
+│   ├── register_job.py          # 批量注册九步流水线、归因与止损
+│   ├── routers/                 # 账号、Key、分组、模型、代理、注册等 HTTP 路由
+│   ├── console/                 # 管理界面：单页控制台与各面板脚本
+│   │   ├── index.html / console.css / theme.js
+│   │   ├── register-panel.js / register-panel.css   # 注册机三个面板
+│   │   ├── growth_center.js / ip-management.js / key-ip.js
+│   │   ├── filter-combobox.js   # 用量日志的自定义搜索下拉
+│   │   ├── desktop.js          # 桌面桥接与更新公告交互
+│   │   └── vendor/             # 本地样式、字体及第三方前端资源
+│   └── static/                  # /join 公开注册页、登录页与图标
 ├── desktop/                     # Windows 窗口、托盘、运行时、更新与应用图标
 │   ├── app.py / tray.py
 │   ├── runtime.py / updates.py
@@ -140,12 +151,13 @@ wb2api/
 │   ├── export_credential_key.py # 生成私有的官方凭证加密配置
 │   ├── asar_grep.py / asar_slice.py
 │   └── README.md
+├── tests/                       # 注册机回归与端到端测试
 └── docs/
     ├── PUBLICATION.md           # 文档公开范围与迁移约定
     └── RELEASE_NOTES_*.md       # 各版本公开更新公告
 ```
 
-本地的 `.env`、数据库、账号凭证、SSH 部署配置、签名文件、`build/`、`dist/` 和 `tests/` 不纳入 Git。`scripts/` 中的通用脚本保留，维护者本机的一次性部署脚本与探针不公开。内部分析、协议研究、取证资料和旧截图保存在仓库外，不随迁移源码公开。
+本地的 `.env`、数据库、账号凭证、SSH 部署配置、签名文件和 `build/`、`dist/` 不纳入 Git；`tests/` 随源码发布。`scripts/` 中的通用脚本保留，维护者本机的一次性部署脚本与探针不公开。内部分析、协议研究、取证资料和旧截图保存在仓库外，不随迁移源码公开。
 
 ## Windows 与 Android
 
@@ -394,6 +406,61 @@ Windows 或源码部署的“客户端参数”页面可探测本机官方客户
 
 自动任务与手动操作共享资源协调和执行状态；账号正在对话、处于冷却或出口保护期间，维护任务会跳过或顺延。低频调度有助于减少后台操作与正常对话争用同一账号。新积分到账后自动刷新账号池的余额与到期快照。
 
+## 注册机
+
+注册机把「注册一个账号」拆成三件事：从哪个出口出去、号码从哪来、失败为什么失败。侧栏对应三个独立页面：**注册机**（批量执行与批次记录）、**代理池**（出口与动态提取源）、**接码平台**（号码来源）。
+
+总开关默认关闭：
+
+```bash
+ADMIN_REGISTER_ENABLED=0     # 1 = 允许执行注册；配置项本身任何时候都能读写
+```
+
+关闭状态下代理池、接码平台照常配置，只有「开始注册」会被拒绝，因此可以先配好再打开。
+
+### 代理池
+
+| 形态 | 适用 | 需要填 |
+| --- | --- | --- |
+| 固定出口 `static` | 单 IP 长期可用（家宽、拨号 VPS） | 代理 URL |
+| 隧道入口 `tunnel` | 服务商一个入口、按会话分配出口 | 代理 URL + 会话模板，用 `{sid}` 占位 |
+| 提取式 `api` | 接口批量提取、有时效 | 「动态提取源」里配提取地址与 TTL |
+
+隧道型填了会话模板才会「一号一出口」：每个号生成独立 `sid` 渲染进用户名，一条隧道等价于多个出口；不填模板则所有号共用一个出口。提取式代理到期自动剔除，不会拿去跑注册。
+
+每个号取号前拿一次租约，整条流程（建会话、发码、等码、校验）走同一个出口——中途换 IP 会被上游判成异常登录。连续失败 3 次自动冷却并逐步退避，可用「清理失效」一次清掉死代理。
+
+### 接码平台
+
+接码平台用声明式 spec 描述，仓库不内置任何平台身份和凭据。三步接入：
+
+1. 选模板：疾驰接码 / 通用·表单体 / 通用·JSON / 人工填码 / 自定义
+2. 填 Token，点「测试连接（不花钱）」——只拉卡池列表，不取号、不扣费
+3. 从返回的卡池里点一个填进「卡池 ID」，保存
+
+保存时会把你的选择编译成完整 spec 存库，之后模板再改也不影响已经配好的平台。端点支持 `json`、`form`、`raw` 三种请求体，国内平台常见的表单提交与自定义令牌头都能直接配。
+
+没有接码平台也能用：建一个「人工填码」平台，在「指定手机号」里填号码，收到短信后到接码平台页把验证码投递进去。
+
+### 批量注册
+
+每批按固定九步执行，每步写入 trace：
+
+```text
+选出口 → 取号 → 建立会话 → 下发短信 → 轮询验证码 → 上游校验 → 凭证入库 → 命名 → 归还号码
+```
+
+- 「号段策略」三档：不限（虚拟段也收）、仅实体号（拦虚拟段）、仅虚拟号（省钱测流程）。虚拟段前缀可用 `ADMIN_REGISTER_VIRTUAL_PREFIXES` 改，留空使用内置表。
+- 号段策略会翻译成取号参数交给平台，但平台只当倾向处理，所以本地仍会过滤并换号重试；连续命中虚拟段时整池止损，避免一直扣费。
+- 每个号独立出口与 UA，失败按原因归类（取号失败、发码被拒、等码超时、上游拒登、凭证非法、重复账号等），批次结束后可逐号回看。
+- 后台任务，关掉页面也会继续跑，重新打开自动接着看进度。
+
+### 已知边界
+
+- 接码平台的真实连通性取决于自备 Token 与卡池，公开仓库不附带任何平台凭据。
+- 上游风控与号段质量不由本项目控制：同一卡池在不同时间的出号质量可能差别很大。
+- 注册机按单进程设计，多 worker 部署会让任务状态分裂，请保持 `--workers 1`。
+
 ## API 接入与客户端配置
 
 在 API Keys 页创建密钥并选择连接地址。两类 SDK 的 Base URL 约定不同：
@@ -561,6 +628,7 @@ CC Switch 中对应填写 Anthropic 服务地址、后台 API Key 和模型。�
 | 成长任务 | `/api/growth/tasks`、`accept`、`run`、`claim`、`plans` | 任务详情、参与、执行、领奖与策略 |
 | 成长计划 | `/api/growth-center/accounts`、`/api/growth-center/accounts/{id}` | 账号快照、操作和领取记录 |
 | 应用版本 | `GET /api/app/version`、`GET /api/app/releases` | 当前版本与平台更新信息 |
+| 注册机 | `/api/register/overview`、`proxies`、`providers`、`sources`、`start`、`progress`、`batches` | 代理池、接码平台、批量任务与批次记录；全部要求后台登录态 |
 
 参数和方法以对应 `admin/routers/` 源码为准。需要交互式 API 文档时，可在受控环境设置 `ADMIN_ENABLE_DOCS=1` 后访问 `/docs`；默认关闭。
 
@@ -596,6 +664,14 @@ CC Switch 中对应填写 Anthropic 服务地址、后台 API Key 和模型。�
 | `CONVERTER_API_KEY` | 可选 `/gw` 的独立访问密钥，本机凭证目录另按源码中的兼容参数配置 |
 | `CONVERTER_DESENSITIZE` / `CONVERTER_LOG` | 内嵌 converter 的文本兼容处理与日志位置 |
 | `ADMIN_ENABLE_DOCS` / `ADMIN_DEV_TOOLS` | 交互式 API 文档与本机开发辅助功能开关 |
+| `ADMIN_REGISTER_ENABLED` | 注册机总开关，默认 `0`。关闭时只有「开始注册」被拒绝，代理池与接码平台的配置照常可读写 |
+| `ADMIN_REGISTER_MAX_COUNT` / `ADMIN_REGISTER_MAX_CONCURRENT` / `ADMIN_REGISTER_MAX_RETRIES` / `ADMIN_REGISTER_INTERVAL` | 单批上限（默认 `50`）、同时在途号数（`2`）、单号重试次数（`2`）、相邻号最小间隔秒数（`3`） |
+| `ADMIN_REGISTER_CODE_TIMEOUT` / `ADMIN_REGISTER_CODE_POLL` | 等验证码总时长（`60` 秒）与轮询间隔（`5` 秒） |
+| `ADMIN_REGISTER_NAME_PREFIX` / `ADMIN_REGISTER_AUTO_SYNC` | 入库账号名前缀（`reg-`，最终名称为前缀 + 号码后四位）；注册后是否立刻同步积分与模型 |
+| `ADMIN_REGISTER_PROXY_CHECK_INTERVAL` / `ADMIN_REGISTER_PROXY_CHECK_URL` / `ADMIN_REGISTER_PROXY_IP_URL` | 代理体检周期（`300` 秒，`0` 关闭）、体检目标地址、回显真实出口 IP 的地址（留空不查） |
+| `ADMIN_REGISTER_PROXY_PULL_INTERVAL` / `ADMIN_REGISTER_PROXY_PULL_TIMEOUT` | 动态提取源的补货调度粒度（`30` 秒）、拉取超时（`15` 秒） |
+| `ADMIN_REGISTER_SMS_CONNECT_TIMEOUT` / `ADMIN_REGISTER_SMS_READ_TIMEOUT` | 接码平台的连接与读取超时（`10` / `25` 秒），可被平台 spec 的 `limits` 覆盖 |
+| `ADMIN_REGISTER_VIRTUAL_PREFIXES` / `ADMIN_REGISTER_INBOX` | 虚拟号段三位前缀（逗号分隔，留空用内置 `170,171,162,165,167`）；人工验证码收件箱路径（留空为项目内 `data/sms-inbox.txt`） |
 
 `ADMIN_CLIENT_AUTH_DIR` 用于后台扫描/切换账号，独立 converter 的凭证目录另行配置，二者不能混为一项。服务用户与桌面登录用户不同的 Windows 部署，应填写该用户可读的绝对路径，避免 `%LOCALAPPDATA%` 指向系统账户目录。
 

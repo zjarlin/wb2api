@@ -70,12 +70,11 @@ start_converter.bat
 backup_*.sql
 *.sql.gz
 
-# ===== 测试文件（不提交到仓库；本地可保留用于回归测试） =====
-# 回归测试保留在本地，不纳入发布仓库。
-test_*.py
-tests/
-*_test.py
-test/
+# ===== 测试（随源码发布，只排缓存） =====
+tests/__pycache__/
+
+# 本地预览工具（把控制台复制到 tmp/ 并塞假数据，仅供开发自测，不发布）
+build_preview.py
 
 # ===== 公开文档白名单：其余资料仅存仓库外 =====
 docs/*
@@ -130,3 +129,9 @@ internal/
 research/
 evidence/
 images/
+
+# \u6ce8\u518c\u673a\u8fd0\u884c\u65f6\u6570\u636e\uff08sqlite / \u4eba\u5de5\u9a8c\u8bc1\u7801\u6536\u4ef6\u7bb1\uff09
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/sms-inbox.txt

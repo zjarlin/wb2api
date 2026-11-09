@@ -47,6 +47,7 @@ G_AUTH = "登录与安全"
 G_ANTH = "Anthropic /v1/messages"
 G_KEEP = "保活与封号复核"
 G_LOG = "记录与上游标识"
+G_REG = "注册机"
 
 CATALOG: list[Field] = [
     # ---- 网关与超时 ----
@@ -97,6 +98,23 @@ CATALOG: list[Field] = [
     Field("COST_PER_TOKEN", "无回传时的积分系数", G_LOG, "float", "每千 token 积分", 0, None, 0.001),
     Field("UPSTREAM_CLIENT_NAME", "上游 client 列产品名", G_LOG, "str", "通过 X-IDE-Name 识别客户端"),
     Field("UPSTREAM_CLIENT_HEADER", "自定义客户端 IP 头", G_LOG, "str", "留空不发送（官方客户端不带 IP 头；填写会暴露代理特征，仅排障用）"),
+    # ---- 注册机 ----
+    Field("REG_ENABLED", "注册机总开关", G_REG, "bool", "关闭时 /api/register/* 与 /api/sms/* 一律 403，既有功能零影响"),
+    Field("REG_MAX_COUNT", "单批次最大注册数", G_REG, "int", "注册是烧钱操作，别让手滑填数字打空接码余额", 1, 500),
+    Field("REG_MAX_CONCURRENT", "同时在途号数", G_REG, "int", "每号占一个上游并发名额（总闸 8），留余量给网关", 1, 8),
+    Field("REG_MAX_RETRIES", "单号重试次数", G_REG, "int", "不含首次；重试会换号并换代理", 0, 5),
+    Field("REG_CODE_TIMEOUT", "等验证码时长（秒）", G_REG, "int", "超时即判本号失败并释放号码", 20, 300, 10),
+    Field("REG_CODE_POLL", "验证码轮询间隔（秒）", G_REG, "int", "太密会被接码平台限流", 1, 30),
+    Field("REG_INTERVAL_BETWEEN", "号间间隔（秒）", G_REG, "float", "同批次相邻号的最小间隔，拟人化", 0, 60, 0.5),
+    Field("REG_PROXY_CHECK_INTERVAL", "代理体检周期（秒）", G_REG, "int", "0 = 关闭定时体检", 0, 86400, 30),
+    Field("REG_PROXY_CHECK_URL", "代理体检地址", G_REG, "str", "只验证代理能否出网，不携带任何账号信息"),
+    Field("REG_PROXY_IP_URL", "出口 IP 回显地址", G_REG, "str", "可选；填了会记录每条代理的真实出口 IP"),
+    Field("REG_PROXY_PULL_TIMEOUT", "提取接口超时（秒）", G_REG, "float", "动态池补货请求的超时", 3, 120, 1),
+    Field("REG_PROXY_PULL_INTERVAL", "补货调度粒度（秒）", G_REG, "int", "多久检查一次提取源是否到点；不是拉取周期，周期在源上配", 10, 600, 10),
+    Field("REG_AUTO_SYNC", "注册后自动同步资源", G_REG, "bool", "等价于后台点一次「刷新」，拿到积分与模型目录"),
+    Field("REG_NAME_PREFIX", "新号命名前缀", G_REG, "str", "最终名为 前缀+号码后4位，便于在号池里分辨来源"),
+    Field("REG_VIRTUAL_PREFIXES", "虚拟号段前缀", G_REG, "str",
+          "逗号分隔的三位前缀，如 170,171,162；留空用内置默认表。它决定「仅实体号」会拦哪些号"),
 ]
 
 BY_ATTR = {f.attr: f for f in CATALOG}

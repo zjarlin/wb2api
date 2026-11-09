@@ -24,6 +24,7 @@
   <link rel="stylesheet" href="/static/vendor/tailwind/tailwind.min.css" />
   <link rel="stylesheet" href="/static/vendor/fontawesome/css/all.min.css" />
   <link rel="stylesheet" href="/admin/assets/growth_center.css" />
+  <link rel="stylesheet" href="/admin/assets/register-panel.css?v=20261108i" />
   <style>
     /* ==========================================================================
        设计令牌（借鉴 workbuddy-switch 的设计系统）
@@ -817,6 +818,11 @@
         <button class="side-item" data-tab="usage"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9v9Zm-5-9a9 9 0 0 1 5 5h-5Z"/></svg> 使用记录</button>
         <button class="side-item" data-tab="keys"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="5"/><path d="m12 12 9 9m-5-5 3-3m-1 5 3-3"/></svg> API Keys</button>
         <button class="side-item" data-tab="ip"><i class="fa-solid fa-shield-halved"></i> IP 管理</button>
+        <!-- 代理池与接码平台是注册机的两块依赖，原来挤在同一个面板里要滚很久才能配到底 -->
+        <button class="side-item" data-tab="proxies"><i class="fa-solid fa-network-wired"></i> 代理池</button>
+        <button class="side-item" data-tab="sms"><i class="fa-solid fa-comment-sms"></i> 接码平台</button>
+        <button class="side-item" data-tab="register"><i class="fa-solid fa-user-plus"></i> 注册机
+          <span class="side-dot hidden" id="sideRegisterDot">0</span></button>
         <button class="side-item" data-tab="models"><i class="fa-solid fa-shapes"></i> 模型配置</button>
         <button class="side-item" data-tab="groups"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8Zm-9 10 9 5 9-5M3 18l9 5 9-5"/></svg> 分组管理</button>
         <button class="side-item" data-tab="schedules"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v5h5m-5 0a9 9 0 1 1 0 7M12 7v5l3 2"/></svg> 定时任务</button>
@@ -1075,6 +1081,288 @@
       <div class="section-head mt-5"><h3>设备关联与封禁</h3><span class="hint">按标识独立封禁</span></div>
       <p class="panel-note">设备 ID、指纹和 MAC 均由客户端上报，未经硬件验证。相同标识换 IP 后仍会拦截；未上报或重置标识的设备无法可靠关联。普通 UA 不作为封禁依据。最多展示最近 2000 条关联。</p>
       <div id="ipDevices"></div>
+    </section>
+
+    <!-- 注册机面板：代理池 + 接码平台 + 批量注册。默认关闭，需在设置里打开总开关。 -->
+    <section id="panel-register" class="hidden reg-scope">
+      <div class="flex flex-wrap justify-between items-center mb-3 gap-2 panel-toolbar">
+        <h2 class="font-semibold">注册机</h2>
+        <div class="flex flex-wrap gap-2 tools">
+          <span id="regStateBadge" class="reg-badge">读取中…</span>
+          <button type="button" onclick="WBRegister.load()" class="console-btn quiet"><i class="fa-solid fa-rotate"></i>刷新</button>
+        </div>
+      </div>
+      <div id="regDisabledTip" class="warning-box hidden">
+        <i class="fa-solid fa-triangle-exclamation"></i>
+        <div>
+          <b>注册机未启用。</b>到「设置 → 运行配置 → 注册机」打开总开关（或 .env 写
+          <code>ADMIN_REGISTER_ENABLED=1</code> 后重启）。开关打开、本页刷新后这条提示自动消失。
+        </div>
+      </div>
+      <div id="regStats" class="stat-grid" role="status"></div>
+
+      <!-- ========== 批量注册 ========== -->
+      <div class="reg-block">
+        <div class="section-head"><h3>批量注册</h3><span class="hint">后台任务，关掉页面也会继续跑；每号独立出口与 UA</span></div>
+        <form id="regRunForm" class="reg-card reg-grid" onsubmit="event.preventDefault();WBRegister.start()">
+          <label class="reg-field"><span>数量</span><input id="regCount" type="number" min="1" value="1" /></label>
+          <label class="reg-field"><span>并发</span><input id="regConcurrency" type="number" min="1" max="8" value="2" /></label>
+          <label class="reg-field"><span>号间隔（秒）</span><input id="regInterval" type="number" min="0" max="60" step="0.5" value="3" /></label>
+          <label class="reg-field"><span>代理策略</span>
+            <select id="regStrategy">
+              <option value="round_robin">轮询</option>
+              <option value="least_used">用得最少</option>
+              <option value="random">随机</option>
+              <option value="sticky">粘性（整批复用同一出口）</option>
+              <option value="none">不走代理</option>
+            </select>
+          </label>
+          <label class="reg-field"><span>号段策略</span>
+            <select id="regCardType">
+              <option value="all">不限（虚拟段也收）</option>
+              <option value="physical">仅实体号（拦虚拟段）</option>
+              <option value="virtual">仅虚拟号（省钱测流程）</option>
+            </select>
+          </label>
+          <label class="reg-field"><span>等码上限（秒）</span><input id="regMaxWait" type="number" min="20" max="300" value="60" /></label>
+          <label class="reg-field"><span>单号重试</span><input id="regRetries" type="number" min="0" max="5" value="2" /></label>
+          <label class="reg-field reg-span-2"><span>指定手机号（人工填码必填）</span>
+            <input id="regPhones" placeholder="+86 13800001111，多个用逗号或换行分隔；留空则每个号都向接码平台取号" />
+          </label>
+          <div class="reg-actions grid-full">
+            <button id="regStopBtn" type="button" class="console-btn quiet" onclick="WBRegister.stop()"><i class="fa-solid fa-stop"></i>停止</button>
+            <button id="regStartBtn" type="submit" class="btn-primary rounded-lg px-4 py-2 text-sm"><i class="fa-solid fa-play mr-1"></i>开始注册</button>
+          </div>
+        </form>
+        <p class="panel-note" style="margin-top:10px">验证码按下方「接码平台」的回退链获取；成功的号直接进账号池并按前缀命名。失败会换号换出口重试，最终按原因归类，可在批次明细里逐号复盘。</p>
+
+        <div id="regProgress" class="reg-card hidden" style="margin-top:14px">
+          <div class="flex justify-between items-center mb-2 text-sm">
+            <b id="regProgressTitle">批次进度</b><span id="regProgressMeta"></span>
+          </div>
+          <div class="reg-progress"><div id="regProgressBar" class="reg-progress-bar"></div></div>
+          <div id="regProgressPhase" class="text-xs mt-2" style="color:var(--fg-subtle)"></div>
+        </div>
+        <div class="reg-table" style="margin-top:14px">
+          <div class="reg-scroll"><table class="tbl"><thead><tr>
+            <th>#</th><th>号码</th><th>接码平台</th><th>出口</th><th>阶段</th><th>结果</th><th class="text-right">耗时</th><th>说明</th>
+          </tr></thead><tbody id="regItemsBody"></tbody></table></div>
+        </div>
+      </div>
+
+      <!-- ========== 批次历史 ========== -->
+      <details class="reg-block reg-card reg-details">
+        <summary>批次历史 <span class="hint">每号的失败阶段与归因都有留痕</span></summary>
+        <div class="reg-table">
+          <div class="reg-scroll"><table class="tbl"><thead><tr>
+            <th>批次</th><th>状态</th><th class="text-right">成功/失败</th><th>开始</th><th>结束</th><th>操作</th>
+          </tr></thead><tbody id="regBatchesBody"></tbody></table></div>
+        </div>
+      </details>
+      <div class="reg-block">
+        <div class="section-head"><h3>依赖配置</h3><span class="hint">代理池与接码平台已拆成左侧独立面板</span></div>
+        <div class="reg-card" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+          <button type="button" class="console-btn quiet" onclick="activateTab('proxies')"><i class="fa-solid fa-network-wired"></i>去配代理池</button>
+          <button type="button" class="console-btn quiet" onclick="activateTab('sms')"><i class="fa-solid fa-comment-sms"></i>去配接码平台</button>
+          <span class="hint" id="regDepsHint"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 代理池面板：静态 / 隧道 / 提取三种形态，以及动态提取源 -->
+    <section id="panel-proxies" class="hidden reg-scope">
+      <div class="flex flex-wrap justify-between items-center mb-3 gap-2 panel-toolbar">
+        <h2 class="font-semibold">代理池</h2>
+        <div class="flex flex-wrap gap-2 tools">
+          <span id="proxyStateBadge" class="reg-badge">读取中…</span>
+          <button type="button" onclick="WBRegister.load()" class="console-btn quiet"><i class="fa-solid fa-rotate"></i>刷新</button>
+        </div>
+      </div>
+      <div id="proxyDisabledTip" class="warning-box hidden" data-reg-tip>
+        <i class="fa-solid fa-triangle-exclamation"></i>
+        <div>注册机总开关未启用。这里的导入、体检和提取源配置都能用，但「注册机 → 开始注册」会拒绝执行。</div>
+      </div>
+
+      <!-- ========== 代理池 ========== -->
+      <div class="reg-block">
+        <div class="section-head"><h3>出口与形态</h3><span class="hint">一号一出口；连续失败自动熔断，冷却后自动恢复；到期的提取代理直接停用不参与选号</span></div>
+        <form id="regProxyForm" class="reg-card" onsubmit="event.preventDefault();WBRegister.addProxies()">
+          <div class="reg-grid reg-grid-proxy">
+            <label class="reg-field reg-span-2"><span>批量导入（每行一条）</span>
+              <textarea id="regProxyLines" rows="5" placeholder="http://user:pass@host:port&#10;socks5://host:port&#10;host:port:user:pass&#10;host:port"></textarea>
+            </label>
+            <label class="reg-field"><span>标签</span><input id="regProxyLabel" placeholder="如 美西静态" /></label>
+            <label class="reg-field"><span>地区</span><input id="regProxyRegion" placeholder="如 US" /></label>
+          </div>
+          <div class="reg-grid" style="margin-top:14px">
+            <label class="reg-field"><span>形态</span>
+              <select id="regProxyKind">
+                <option value="static">固定出口（静态 ip:port）</option>
+                <option value="tunnel">隧道入口（后端换 IP）</option>
+                <option value="api">提取式（带 TTL）</option>
+              </select>
+            </label>
+            <label class="reg-field reg-span-2"><span>会话模板（仅隧道型，用 {sid} 占位）</span>
+              <input id="regProxyTpl" placeholder="如 http://user-session-{sid}:pass@gw.example.com:8080" />
+            </label>
+            <label class="reg-field"><span>有效期 TTL（秒，0=不过期）</span>
+              <input id="regProxyTtl" type="number" min="0" step="30" placeholder="0" />
+            </label>
+          </div>
+          <p class="panel-note" style="margin-top:10px">隧道型填了会话模板才会「一号一 IP」——每个号生成独立 sid 渲染出不同出口；不填则全部号共享同一出口。提取式请配下面的「动态提取源」，由后台按周期补货。</p>
+          <div class="reg-actions" style="margin-top:14px">
+            <button type="button" class="console-btn quiet" onclick="WBRegister.checkProxies()"><i class="fa-solid fa-heart-pulse"></i>体检全部</button>
+            <button type="button" class="console-btn quiet" onclick="WBRegister.clearDead()"><i class="fa-solid fa-broom"></i>清理失效</button>
+            <button type="button" class="console-btn quiet" onclick="WBRegister.exportProxies()"><i class="fa-solid fa-file-export"></i>导出</button>
+            <button type="submit" class="btn-primary rounded-lg px-4 py-2 text-sm"><i class="fa-solid fa-plus mr-1"></i>导入</button>
+          </div>
+        </form>
+        <div id="regProxyStats" class="stat-grid" role="status" style="margin-top:14px"></div>
+        <div class="reg-table" style="margin-top:14px">
+          <div class="reg-scroll"><table class="tbl"><thead><tr>
+            <th>出口</th><th>标签</th><th>类型</th><th>健康</th><th class="text-right">延迟</th><th>真实出网 IP</th><th>到期</th><th class="text-right">成功/失败</th><th class="text-right">用过</th><th>操作</th>
+          </tr></thead><tbody id="regProxyBody"></tbody></table></div>
+        </div>
+      </div>
+
+      <!-- ========== 动态提取源 ========== -->
+      <div class="reg-block">
+        <div class="section-head"><h3>动态提取源</h3><span class="hint">提取式代理按周期自动补货；拉不到就整批丢弃，绝不把错误页当代理灌进来</span></div>
+        <form id="regSourceForm" class="reg-card" onsubmit="event.preventDefault();WBRegister.saveSource()">
+          <input id="regSourceId" type="hidden" />
+          <div class="reg-grid">
+            <label class="reg-field"><span>源名称</span><input id="regSourceName" placeholder="如 提取商A" /></label>
+            <label class="reg-field reg-span-2"><span>提取地址</span>
+              <input id="regSourceUrl" placeholder="https://api.example.com/get?num=20&format=txt" /></label>
+            <label class="reg-field"><span>格式</span>
+              <select id="regSourceFmt">
+                <option value="txt">纯文本（一行一个）</option>
+                <option value="json">JSON</option>
+              </select>
+            </label>
+          </div>
+          <details class="reg-adv">
+            <summary>解析与协议（JSON 格式才需要；纯文本一行一个可留空）</summary>
+            <div class="reg-grid" style="margin-top:12px">
+              <label class="reg-field"><span>JSON 路径</span><input id="regSourcePath" placeholder="如 data.list 或 data[0].list" /></label>
+              <label class="reg-field"><span>IP 字段</span><input id="regSourceIpField" placeholder="如 ip" /></label>
+              <label class="reg-field"><span>端口字段</span><input id="regSourcePortField" placeholder="如 port" /></label>
+              <label class="reg-field"><span>用户名字段</span><input id="regSourceUserField" placeholder="如 username（可空）" /></label>
+              <label class="reg-field"><span>密码字段</span><input id="regSourcePassField" placeholder="如 password（可空）" /></label>
+              <label class="reg-field"><span>补齐协议</span><input id="regSourceScheme" placeholder="http / socks5（可空）" /></label>
+            </div>
+          </details>
+          <div class="reg-grid" style="margin-top:12px">
+            <label class="reg-field"><span>标签</span><input id="regSourceLabel" placeholder="如 动态提取" /></label>
+            <label class="reg-field"><span>地区</span><input id="regSourceRegion" placeholder="如 US" /></label>
+            <label class="reg-field"><span>补货周期（秒）</span>
+              <input id="regSourceInterval" type="number" min="0" step="30" placeholder="180" title="0 = 只手动拉取，不定时补货" /></label>
+            <label class="reg-field"><span>TTL（秒）</span>
+              <input id="regSourceTtl" type="number" min="0" step="30" placeholder="0" title="0 = 隧道式不过期；非 0 = 提取式，到期自动判死" /></label>
+            <label class="reg-field"><span>最多导入</span><input id="regSourceCount" type="number" min="0" placeholder="0=不限" /></label>
+          </div>
+          <label class="reg-field" style="margin-top:12px"><span>请求头（JSON 对象，放 Authorization 之类）</span>
+            <textarea id="regSourceHeaders" rows="2" placeholder='{"Authorization": "Bearer xxx"}'></textarea></label>
+          <div class="reg-actions" style="margin-top:14px">
+            <button type="button" class="console-btn quiet" onclick="WBRegister.pullAllSources()"><i class="fa-solid fa-rotate"></i>全部立即拉取</button>
+            <button type="submit" class="btn-primary rounded-lg px-4 py-2 text-sm"><i class="fa-solid fa-floppy-disk mr-1"></i>保存源</button>
+          </div>
+        </form>
+        <div class="reg-table" style="margin-top:14px">
+          <table class="tbl"><thead><tr>
+            <th>名称</th><th>格式</th><th class="text-right">周期</th><th class="text-right">TTL</th><th>状态</th><th>上次拉取</th><th>操作</th>
+          </tr></thead><tbody id="regSourceBody"></tbody></table>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- 接码平台面板：声明式适配，任何 HTTP 取号/收码平台都能接 -->
+    <section id="panel-sms" class="hidden reg-scope">
+      <div class="flex flex-wrap justify-between items-center mb-3 gap-2 panel-toolbar">
+        <h2 class="font-semibold">接码平台</h2>
+        <div class="flex flex-wrap gap-2 tools">
+          <span id="smsStateBadge" class="reg-badge">读取中…</span>
+          <button type="button" onclick="WBRegister.load()" class="console-btn quiet"><i class="fa-solid fa-rotate"></i>刷新</button>
+        </div>
+      </div>
+      <div id="smsDisabledTip" class="warning-box hidden" data-reg-tip>
+        <i class="fa-solid fa-triangle-exclamation"></i>
+        <div>注册机总开关未启用。平台配置可以保存和自检，但不会被执行。</div>
+      </div>
+
+      <!-- ========== 接码平台 ========== -->
+      <div class="reg-block">
+        <div class="section-head"><h3>加一个平台</h3><span class="hint">选一个 → 填 Token → 测试并保存，三步搞定</span></div>
+        <!-- 表单在上、列表在下：两栏会把 6 列表格压到 300px 内，名称和类型全折行 -->
+        <form id="regProviderForm" class="reg-card" onsubmit="event.preventDefault();WBRegister.saveProvider()">
+            <input type="hidden" id="regProviderKind" value="generic" />
+
+            <div class="reg-step"><b>1</b><span>选平台</span></div>
+            <div id="regTemplateList" class="reg-tpl-list"><span class="text-xs" style="color:var(--fg-subtle)">读取中…</span></div>
+            <p id="regTemplateHint" class="reg-note"></p>
+
+            <div class="reg-step"><b>2</b><span>填 Token，点「测试连接」</span></div>
+            <div class="reg-grid">
+              <label class="reg-field"><span>Token / Key</span><input id="regProviderToken" autocomplete="off" placeholder="平台后台 → API 管理里那个令牌" /></label>
+              <label class="reg-field"><span>接口地址</span><input id="regProviderBase" placeholder="选模板后自动填，可改" /></label>
+              <label class="reg-field"><span>卡池关键词（可选）</span><input id="regProviderKeyword" placeholder="如 WorkBuddy（部分平台要求 ≥3 个字符）" /></label>
+              <label class="reg-field"><span>名称</span><input id="regProviderName" required placeholder="自取一个好认的名字" /></label>
+            </div>
+            <div class="reg-actions" style="margin-top:12px">
+              <button type="button" id="regTestBtn" class="console-btn" onclick="WBRegister.testProvider()">
+                <i class="fa-solid fa-plug-circle-check"></i>测试连接（不花钱）
+              </button>
+              <span class="hint">只读卡池列表，不取号、不扣费</span>
+            </div>
+            <div id="regTestResult" class="reg-test-result hidden"></div>
+
+            <div class="reg-step"><b>3</b><span>选卡池并保存</span></div>
+            <div class="reg-grid">
+              <label class="reg-field"><span>卡池 ID</span><input id="regProviderProject" placeholder="点上面测试结果里的卡池会自动填" /></label>
+              <label class="reg-field"><span>引擎（可选）</span><input id="regProviderEngine" placeholder="一般留空，疾驰填 a" /></label>
+            </div>
+            <div class="reg-actions" style="margin-top:14px">
+              <button type="submit" class="btn-primary rounded-lg px-4 py-2 text-sm"><i class="fa-solid fa-floppy-disk mr-1"></i>保存平台</button>
+              <span class="hint">保存后回到「注册机」页就能开跑</span>
+            </div>
+
+            <details class="reg-adv" style="margin-top:14px">
+              <summary>高级：手改适配 spec（会覆盖模板）</summary>
+              <label class="reg-field" style="margin-top:10px"><span>适配 spec（JSON）</span>
+                <textarea id="regProviderSpec" rows="12" placeholder="点下面「插入示例」看结构；不懂就别动，用模板即可"></textarea>
+              </label>
+              <div class="reg-actions" style="margin-top:10px">
+                <button type="button" class="console-btn quiet" onclick="WBRegister.insertExample('flat')">示例（扁平）</button>
+                <button type="button" class="console-btn quiet" onclick="WBRegister.insertExample('list')">示例（数组）</button>
+                <button type="button" class="console-btn quiet" onclick="WBRegister.insertExample('form')">示例（表单体）</button>
+                <button type="button" class="console-btn quiet" onclick="WBRegister.validateSpec()"><i class="fa-solid fa-check"></i>校验 spec</button>
+                <button type="button" class="console-btn quiet" onclick="WBRegister.clearSpec()">清空（回到模板）</button>
+              </div>
+              <pre id="regSpecResult" class="reg-spec-result hidden"></pre>
+            </details>
+          </form>
+
+          <!-- 人工填码：没有接码平台时，用自己的号把整条链路跑通 -->
+          <div id="regInboxRow" class="reg-card hidden" style="margin-top:14px">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-sm font-medium">人工填码</span>
+              <span class="text-xs" style="color:var(--fg-subtle)">手机收到验证码后粘到这里，正在等待的号会取走它</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2" style="margin-top:10px">
+              <input id="regInboxCode" class="reg-inbox-input" inputmode="numeric" maxlength="8" placeholder="6 位验证码" />
+              <button type="button" class="console-btn quiet" onclick="WBRegister.pushInbox()"><i class="fa-solid fa-paper-plane"></i>投递</button>
+              <span id="regInboxHint" class="text-xs" style="color:var(--fg-subtle)"></span>
+            </div>
+          </div>
+          <div class="reg-table" style="margin-top:14px">
+            <div class="reg-scroll"><table class="tbl"><thead><tr>
+              <th>名称</th><th>类型</th><th>状态</th><th>自检</th><th class="text-right">成功/失败</th><th>操作</th>
+            </tr></thead><tbody id="regProviderBody"></tbody></table></div>
+          </div>
+          <pre id="regProviderLogs" class="reg-spec-result hidden"></pre>
+      </div>
+
     </section>
 
     <!-- 模型配置面板 -->
@@ -2194,7 +2482,7 @@ function enterApp() {
 
 // Tabs
 // 面板清单与默认面板：默认面板不写进 URL（保持地址栏干净）。
-const TABS = ["journal","maintenance","accounts","credits","usage","keys","ip","models","groups","schedules","growth","logs","client","sync","settings"];
+const TABS = ["journal","maintenance","accounts","credits","usage","keys","ip","proxies","sms","register","models","groups","schedules","growth","logs","client","sync","settings"];
 const TAB_DEFAULT = "accounts";
 
 /** 从地址栏读当前应显示的面板；非法/缺失一律回落到默认面板。 */
@@ -2250,6 +2538,9 @@ function activateTab(name, opts) {
   if (name === "usage") loadUsageStats();
   if (name === "keys") loadKeys();
   if (name === "ip") window.WBIP?.load();
+  //: 注册机 / 代理池 / 接码平台三个面板吃同一份 /api/register/overview，
+  //: 进哪一个都刷一次，切面板时数字不会停在旧值。
+  if (name === "register" || name === "proxies" || name === "sms") window.WBRegister?.enter();
   if (name === "credits") loadCreditStats();
   if (name === "logs") openLogsPanel();
   if (name === "client") loadClientProfile();
@@ -7731,5 +8022,6 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 });
 </script>
+<script src="/admin/assets/register-panel.js?v=20261108i"></script>
 </body>
 </html>

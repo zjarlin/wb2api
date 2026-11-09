@@ -1,0 +1,537 @@
+/* 注册机面板样式。
+ *
+ * 只补 console.css / tailwind 里没有的小件，其余沿用 .card / .tbl / .stat-grid，
+ * 不另造一套视觉。
+ *
+ * 关键约束：本文件在 tailwind.min.css 之后加载，凡在这里给某类写 display，
+ * 都会压掉 tailwind 的 .hidden（同特异性、后写者胜）。踩过一次：.warning-box
+ * 写了 display:flex，"未启用"提示条在启用后依然显示。因此：
+ *   1) 需要 display 的选择器一律用 :not(.hidden) 排除；
+ *   2) 文件末尾再加一条 !important 兜底，防止后续再添同类坑。
+ */
+
+/* ---------------- 版面骨架 ---------------- */
+
+.reg-scope .reg-block {
+  margin-top: 26px;
+}
+
+.reg-scope .reg-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 18px 20px;
+}
+
+/* 表单网格：字段等宽对齐，不再一列一个宽度参差 */
+.reg-scope .reg-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 14px 16px;
+  align-items: end;
+}
+
+.reg-scope .reg-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.reg-scope .reg-field > span {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fg-muted);
+}
+
+.reg-scope .reg-field input,
+.reg-scope .reg-field select,
+.reg-scope .reg-field textarea {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.reg-scope .reg-field textarea {
+  height: auto;
+  padding: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.65;
+  resize: vertical;
+}
+
+.reg-scope .reg-field input:focus,
+.reg-scope .reg-field select:focus,
+.reg-scope .reg-field textarea:focus {
+  outline: 2px solid var(--brand);
+  outline-offset: -1px;
+}
+
+.reg-scope .reg-span-2 {
+  grid-column: span 2;
+}
+
+@media (max-width: 640px) {
+  .reg-scope .reg-span-2 { grid-column: 1 / -1; }
+}
+
+/* 代理池导入：左边一大块粘列表，右边标签 / 地区两小格，顶部对齐 */
+.reg-scope .reg-grid-proxy {
+  grid-template-columns: minmax(0, 2.4fr) minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+}
+
+.reg-scope .reg-grid-proxy .reg-span-2 {
+  grid-column: span 1;
+}
+
+@media (max-width: 900px) {
+  .reg-scope .reg-grid-proxy {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .reg-scope .reg-grid-proxy .reg-span-2 {
+    grid-column: 1 / -1;
+  }
+}
+
+/* 统计卡：显式四等分。上游 .stat-grid 的列定义没兜住 .stat 的 padding，
+   实测会退化成按内容取宽，四个数字挤在一起。 */
+.reg-scope .stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-bottom: 0;
+}
+
+@media (max-width: 900px) {
+  .reg-scope .stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.reg-scope .reg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+  align-items: center;
+}
+
+.reg-scope .reg-actions.grid-full {
+  grid-column: 1 / -1;
+}
+
+/* 两栏：宽屏把「编辑器 / 已存列表」并排，省掉一屏滚动 */
+.reg-scope .reg-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (min-width: 1180px) {
+  .reg-scope .reg-split {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  }
+}
+
+/* 表格容器：限高 + 表头吸顶，长列表不再把页面拉长 */
+.reg-scope .reg-table {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.reg-scope .reg-table .reg-scroll {
+  max-height: 340px;
+  overflow: auto;
+}
+
+.reg-scope .reg-table table {
+  width: 100%;
+  min-width: 620px;
+}
+
+.reg-scope .reg-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-2);
+  white-space: nowrap;
+}
+
+.reg-scope .reg-table tbody td {
+  vertical-align: middle;
+}
+
+.reg-scope .reg-table-empty {
+  padding: 22px 16px;
+  text-align: center;
+  color: var(--fg-subtle);
+  font-size: 12.5px;
+}
+
+/* 分区标题 */
+.reg-scope .section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.reg-scope .section-head h3 {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.reg-scope .section-head .hint {
+  font-size: 12px;
+  color: var(--fg-subtle);
+}
+
+/* ---------------- 小件 ---------------- */
+
+.reg-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.6;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.reg-badge.reg-ok {
+  color: #047857;
+  background: rgba(4, 120, 87, 0.12);
+  border-color: rgba(4, 120, 87, 0.28);
+}
+
+.reg-badge.reg-bad {
+  color: #b91c1c;
+  background: rgba(185, 28, 28, 0.12);
+  border-color: rgba(185, 28, 28, 0.28);
+}
+
+.reg-badge.reg-idle {
+  color: #92400e;
+  background: rgba(146, 64, 14, 0.12);
+  border-color: rgba(146, 64, 14, 0.26);
+}
+
+.reg-err-text {
+  color: var(--danger, #b91c1c);
+  margin-top: 2px;
+  word-break: break-all;
+}
+
+.reg-progress {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--surface-2, rgba(148, 163, 184, 0.25));
+  overflow: hidden;
+}
+
+.reg-progress-bar {
+  height: 100%;
+  width: 0;
+  border-radius: 999px;
+  background: var(--brand, #2563eb);
+  transition: width 0.4s ease;
+}
+
+/* :not(.hidden) 是刻意的 —— 见文件头注释 */
+.warning-box:not(.hidden) {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.warning-box {
+  padding: 12px 14px;
+  margin-bottom: 18px;
+  border: 1px solid rgba(180, 83, 9, 0.35);
+  background: rgba(251, 191, 36, 0.12);
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.warning-box code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.08);
+}
+
+.reg-spec-result {
+  margin-top: 12px;
+  padding: 10px 12px;
+  max-height: 320px;
+  overflow: auto;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 批次历史折叠 */
+.reg-scope .reg-details > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.reg-scope .reg-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.reg-scope .reg-details > summary .hint {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--fg-subtle);
+}
+
+.reg-scope .reg-details[open] > summary {
+  margin-bottom: 14px;
+}
+
+/* 高级项折叠（动态源里的 JSON 解析字段）：默认收起，避免主表单被 6 个空输入框撑长 */
+.reg-scope .reg-adv {
+  margin-top: 12px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.reg-scope .reg-adv > summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.reg-scope .reg-adv[open] > summary {
+  margin-bottom: 6px;
+}
+
+/* 状态徽章不许折行：「正 常」被拆两行看起来像渲染错误 */
+.reg-scope .reg-table .reg-badge {
+  white-space: nowrap;
+}
+
+/* 侧栏红点：有任务在跑时才出现 */
+#sideRegisterDot {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--brand, #2563eb);
+  color: #fff;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+
+/* ---------------- 接码平台向导 ---------------- */
+
+/* 步骤条：三步一眼看完，不用读说明书 */
+.reg-scope .reg-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 18px 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.reg-scope .reg-step:first-of-type {
+  margin-top: 0;
+}
+
+.reg-scope .reg-step > b {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--brand, #2563eb);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  flex: none;
+}
+
+/* 模板卡片：整块可点，选中态有明确边框，避免「点没点上看不出来」 */
+.reg-scope .reg-tpl-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.reg-scope .reg-tpl {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--fg);
+  cursor: pointer;
+  transition: border-color .15s, box-shadow .15s;
+}
+
+.reg-scope .reg-tpl:hover {
+  border-color: var(--accent);
+}
+
+.reg-scope .reg-tpl.on {
+  border-color: var(--brand, #2563eb);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand, #2563eb) 18%, transparent);
+}
+
+.reg-scope .reg-tpl-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.reg-scope .reg-tpl-name > i {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand, #2563eb) 12%, transparent);
+  color: var(--brand, #2563eb);
+  font-size: 11px;
+  font-style: normal;
+  line-height: 17px;
+}
+
+.reg-scope .reg-tpl-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-subtle);
+}
+
+.reg-scope .reg-note {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--fg-muted);
+}
+
+/* 测试结果：成功/失败都停在同一块里，不弹窗打断填写 */
+.reg-scope .reg-test-result {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2, var(--surface));
+}
+
+.reg-scope .reg-test-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.reg-scope .reg-pool-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.reg-scope .reg-pool {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--fg);
+  cursor: pointer;
+  text-align: left;
+}
+
+.reg-scope .reg-pool:hover {
+  border-color: var(--brand, #2563eb);
+}
+
+.reg-scope .reg-pool > b {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.reg-scope .reg-pool > i {
+  font-size: 11px;
+  font-style: normal;
+  color: var(--fg-subtle);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* ---------------- hidden 兜底 ---------------- */
+
+/* 三个面板（注册机 / 代理池 / 接码平台）共用 .reg-scope 作用域；
+   下面同时给 #panel-* 写一份，作用域类一旦漏加也不会让 .hidden 失效。 */
+.reg-scope .hidden,
+.reg-scope.hidden,
+#panel-register .hidden,
+#panel-proxies .hidden,
+#panel-sms .hidden,
+.reg-spec-result.hidden,
+#sideRegisterDot.hidden {
+  display: none !important;
+}
+
+/* ---------------- 人工填码 ---------------- */
+
+/* 宽度固定而不是撑满：6 位验证码撑满一行会让人以为要填长文本 */
+.reg-scope .reg-inbox-input {
+  width: 180px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 2px;
+}
+
+.reg-scope .reg-inbox-input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

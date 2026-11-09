@@ -1,9 +1,11 @@
 """SQLAlchemy 引擎 / 会话 / Base，并负责建库建表。"""
 import logging
+import os
 import re
 import time
 
 from sqlalchemy import create_engine, event, inspect, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 from admin.config import settings
@@ -44,9 +46,34 @@ def get_db():
         db.close()
 
 
+def _ensure_sqlite_dir(url: str) -> None:
+    """sqlite 不会自己建父目录。
+
+    父目录缺失时驱动只会抛 `unable to open database file`，而这个错误发生在
+    每次连接上，`wait_database_ready()` 会把启动拖成三十轮重试，界面全程 502。
+    部署脚本忘记 mkdir 就会踩到，所以这里在启动阶段自行补齐。
+    """
+    try:
+        database = make_url(url).database
+    except Exception:  # URL 语法异常交给引擎自己报，别在这里掩盖
+        return
+    if not database or database == ":memory:":
+        return
+    parent = os.path.dirname(os.path.abspath(database))
+    if parent and not os.path.isdir(parent):
+        try:
+            os.makedirs(parent, exist_ok=True)
+            logger.info("已创建数据库目录：%s", parent)
+        except OSError as error:
+            logger.warning("创建数据库目录失败：%s（%s）", parent, error)
+
+
 def ensure_database():
-    """若 DATABASE_URL 指向的库不存在则创建（仅 MySQL）。"""
+    """若 DATABASE_URL 指向的库不存在则创建（MySQL）；sqlite 只补父目录。"""
     url = settings.DATABASE_URL
+    if url.startswith("sqlite"):
+        _ensure_sqlite_dir(url)
+        return
     if not url.startswith("mysql"):
         return
     db_name = url.split("/")[-1].split("?")[0]
@@ -209,6 +236,17 @@ def init_db() -> bool:
         _ensure_index("accounts", "ix_accounts_status", ("status",))
         _ensure_index("accounts", "ix_accounts_uid", ("uid",))
         _ensure_index("account_model_cool", "ix_account_model_cool_model_until", ("model", "until"))
+
+        # 迁移：proxy_endpoints 加「形态」相关列（动态池支持）。
+        #
+        # create_all 只建缺失的表，**已有表加列它什么都不做**，所以这几列必须
+        # 显式补：老库升级上来时 proxy_endpoints 已存在，不补列的话
+        # `kind` / `expire_at` 会一直报 no such column。
+        _ensure_column("proxy_endpoints", "kind", "VARCHAR(16)", "DEFAULT 'static'")
+        _ensure_column("proxy_endpoints", "session_tpl", "VARCHAR(300)", "DEFAULT ''")
+        _ensure_column("proxy_endpoints", "expire_at", "DATETIME", "NULL")
+        _ensure_column("proxy_endpoints", "source_id", "INT", "NULL")
+        _ensure_index("proxy_endpoints", "ix_proxy_kind", ("kind",))
 
         # 迁移：创建 system_settings / schedules 表（create_all 已处理，这里仅兜底）
 

@@ -314,6 +314,16 @@ class PhoneLoginSession:
     official_token: dict | None = None
     #: 成功时刻（配合 GC 的宽限期，见 `_gc_locked`）。
     consumed_at: float = 0.0
+    #: 会话级浏览器特征（注册机用；为空时回落到模块默认值）。
+    #:
+    #: 为什么放在会话上：同一进程里多个注册任务并发时，共用一个 UA/语言
+    #: 会让上游看到「一台机器上十几个号特征完全相同」—— 这是明显的机器
+    #: 行为。默认空值保证既有登录流程行为一字不变。
+    ua: str = ""
+    accept_language: str = ""
+    #: 会话级出口代理（`http://user:pass@host:port`）。空字符串＝直连。
+    #: 只影响本会话自己的 httpx.Client，不碰进程级环境变量，也不影响网关。
+    proxy: str = ""
 
     def expired(self) -> bool:
         return (time.time() - self.created) > SESSION_TTL
@@ -328,8 +338,8 @@ class PhoneLoginSession:
 
     def _headers(self, extra: dict | None = None, referer: str | None = None) -> dict:
         h = {
-            "User-Agent": WEB_UA,
-            "Accept-Language": "zh-CN,zh;q=0.9",
+            "User-Agent": self.ua or WEB_UA,
+            "Accept-Language": self.accept_language or "zh-CN,zh;q=0.9",
             "Accept": "application/json, text/plain, */*",
             "Origin": HOST,
             "Referer": referer or (HOST + "/"),
@@ -500,9 +510,12 @@ def get_session(sid: str) -> PhoneLoginSession:
     return sess
 
 
-def _new_session() -> PhoneLoginSession:
-    client = httpx.Client(
-        headers={"User-Agent": WEB_UA, "Accept-Language": "zh-CN,zh;q=0.9"},
+def _make_client(proxy: str = "", ua: str = "",
+                 accept_language: str = "") -> httpx.Client:
+    """建会话专用 httpx.Client（分级超时 + 收紧连接池 [+ 专属出口]）。"""
+    kwargs = dict(
+        headers={"User-Agent": ua or WEB_UA,
+                 "Accept-Language": accept_language or "zh-CN,zh;q=0.9"},
         follow_redirects=False,
         # 分级超时：连接 5s / 读 10s / 写 10s / 池等待 5s。
         # 池等待也设上限 —— 否则连接池被占满时请求会**无限等**，
@@ -515,8 +528,32 @@ def _new_session() -> PhoneLoginSession:
         limits=httpx.Limits(max_connections=4, max_keepalive_connections=2,
                             keepalive_expiry=30.0),
     )
+    if not proxy:
+        return httpx.Client(**kwargs)
+    # httpx>=0.26 用 `proxy=`，更老的版本用 `proxies=`；两种都兜住，
+    # 免得依赖版本差异把注册机整条链路打死。
+    try:
+        return httpx.Client(proxy=proxy, **kwargs)
+    except TypeError:
+        return httpx.Client(proxies=proxy, **kwargs)
+
+
+def _new_session(proxy: str = "", ua: str = "",
+                 accept_language: str = "") -> PhoneLoginSession:
+    """建一个独立会话。
+
+    `proxy` / `ua` / `accept_language` 只为注册机准备：不传时行为与 1.16.0
+    完全一致（模块默认 UA、直连）。传了则整个登录链路的每一次请求都走该出口，
+    且会话内所有请求头使用同一套浏览器特征 —— 这是「一个号一个干净环境」
+    的最小实现。
+    """
     sid = uuid.uuid4().hex
-    return PhoneLoginSession(sid=sid, client=client)
+    sess = PhoneLoginSession(sid=sid,
+                             client=_make_client(proxy, ua, accept_language))
+    sess.ua = ua or ""
+    sess.accept_language = accept_language or ""
+    sess.proxy = proxy or ""
+    return sess
 
 
 def _register_session(sess: PhoneLoginSession) -> None:
@@ -564,12 +601,16 @@ def _envelope_data(obj: dict, step: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def start_login() -> PhoneLoginSession:
+def start_login(proxy: str = "", ua: str = "",
+                accept_language: str = "") -> PhoneLoginSession:
     """第 1-5 步：建会話、拿设备 state、把 Keycloak/OneID 授权链铺到 OneID 首页。
 
     返回的会话已经可以直接发短信，因此这一步对用户是「瞬时」的。
+
+    `proxy` / `ua` / `accept_language` 由注册机传入，用于「一号一出口一指纹」；
+    不传时与 1.16.0 行为完全一致。
     """
-    sess = _new_session()
+    sess = _new_session(proxy=proxy, ua=ua, accept_language=accept_language)
     try:
         from admin.invitation import current
         sess.invite_code = current()["invite_code"]
