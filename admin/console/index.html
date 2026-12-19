@@ -3002,7 +3002,6 @@ function accRow(a) {
   const ops = [
     [`WBReview.accountLimit(${a.id})`, "fa-sliders", "text-indigo-600", "账号并发上限"],
     [`openReauthAccount(${a.id})`, "fa-key", "text-emerald-600", "重新登录"],
-    [`openResendSms(${a.id})`, "fa-comment-sms", "text-emerald-600", "重新接码"],
     [`growthTasks(${a.id},'${esc(a.name||'')}')`, "fa-seedling", "text-emerald-600", "成长任务"],
     [`catTravel(${a.id})`, "fa-cat", "text-pink-600", "猫猫旅行"],
     [`viewCreditDetails(${a.id},'${esc(a.name||'')}')`, "fa-list-ul", "text-amber-600", "积分明细（逐包到期日）"],
@@ -3036,7 +3035,7 @@ function accRow(a) {
     <td class="tnum text-right" data-label="总积分" style="color:var(--fg-muted)">${a.balance_total}</td>
     <td class="tnum text-right font-medium" data-label="剩余" style="color:${a.balance_remain>0?'var(--ok,#059669)':'var(--danger)'}">${a.balance_remain}</td>
     <td data-label="积分到期">${accExpiryCell(a)}${a.credits_collection ? `<small class="billing-state" data-tooltip="账单采集状态" data-tooltip-description="${esc((a.credits_collection.compatibility_fallback ? '兼容接口快照' : a.credits_collection.snapshot_preserved ? '保留上次完整快照' : '三路完整快照') + ' · ' + (a.credits_collection.failed_sources || []).join(' / ') + (a.credits_collection.remaining_difference == null ? '' : ' · 对账差值 ' + a.credits_collection.remaining_difference))}">${a.credits_collection.snapshot_preserved ? '采集不完整' : a.credits_collection.compatibility_fallback ? '兼容快照' : a.credits_collection.remaining_difference ? '账单有差异' : '三路已核对'}</small>` : ''}</td>
-    <td class="c-ops" data-label="操作">${ops.map(([fn, ic, col, ttl]) =>
+    <td class="c-ops" data-label="操作"><button type="button" onclick="openResendSms(${a.id})" style="width:auto;border:1px solid var(--border);border-radius:8px;padding:4px 8px;margin-right:4px;color:var(--brand);font-weight:600" data-tooltip="重新接码" data-tooltip-description="使用当前关联手机号重新接码，自动轮询验证码并更新原账号">重新接码</button>${ops.map(([fn, ic, col, ttl]) =>
       `<button onclick="${fn}" class="${col}" data-tooltip="${ttl}" data-tooltip-description="${esc(accountActionDescription(ttl))}" aria-label="${ttl}">${consoleIcon(ic)}</button>`).join("")}</td>
   </tr>`;
 }
