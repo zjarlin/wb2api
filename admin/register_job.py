@@ -50,6 +50,7 @@ E_NO_CODE = "sms_no_code"        # 平台收不到码（换平台/放宽超时�
 E_RELEASE = "sms_release"        # 释放失败（可能漏扣费，需人工核）
 E_LOGIN = "login_start"          # 铺授权链失败（代理/上游）
 E_SEND = "sms_send"              # 上游发码失败（换号）
+E_CAPTCHA = "need_captcha"       # 上游要求人工图形验证（保留号码，转官方页面接力）
 E_TIMEOUT = "verify_timeout"     # 等码超时
 E_REJECT = "verify_reject"       # 上游拒绝验证码
 E_CRED = "credential_invalid"    # 凭证校验不过
@@ -86,6 +87,7 @@ class RegisterOptions:
     project_name: str = ""
     engine: str = ""
     card_type: str = "all"          # all | physical | virtual
+    country_code: str = "86"        # 86 | 852 | 853
     isp: str = ""
     province: str = ""
     paragraph: str = ""
@@ -114,12 +116,15 @@ class RegisterOptions:
         opts.poll_interval = max(1, min(opts.poll_interval, 30))
         opts.max_retries = (settings.REG_MAX_RETRIES if self.max_retries < 0
                             else max(0, min(int(self.max_retries), 5)))
-        if opts.proxy_strategy not in proxy_pool.STRATEGIES:
+        if opts.proxy_strategy not in (*proxy_pool.STRATEGIES, "none"):
             opts.proxy_strategy = "round_robin"
         if opts.card_type not in ("all", "physical", "virtual"):
             opts.card_type = "all"
+        cc = str(opts.country_code or "86").strip().lstrip("+")
+        opts.country_code = cc if cc in register_env.SUPPORTED_COUNTRY_CODES else "86"
         opts.provider_chain = [int(x) for x in (self.provider_chain or []) if str(x).isdigit()]
-        opts.phones = [register_env.normalize_phone(p) for p in (self.phones or []) if p]
+        opts.phones = [register_env.normalize_phone(p, opts.country_code)
+                       for p in (self.phones or []) if p]
         return opts
 
     def to_dict(self) -> dict:
@@ -222,6 +227,7 @@ def _item(job, idx: int, opts: RegisterOptions, providers, batch_id: int,
     #: 而换一个号大概率还是同一个段（卡池就这么大）。攒够次数就止损。
     virtual_hits = 0
     no_retry = False
+    keep_number = False
 
     def _done(step: str, msg: str = "") -> None:
         """记一条「这一步过了」。
@@ -284,6 +290,7 @@ def _item(job, idx: int, opts: RegisterOptions, providers, batch_id: int,
                             project_id=opts.project_id or prow.default_project_id,
                             project_name=opts.project_name,
                             engine=opts.engine or prow.default_engine,
+                            country_code=opts.country_code,
                             #: 只有明确选「实体」「虚拟」才把诉求告诉平台；
                             #: 「不限」传空 → 模板里会被丢弃 → 平台随机给号。
                             #: 不传这一项时平台默认给虚拟段（170/167…），
@@ -296,6 +303,7 @@ def _item(job, idx: int, opts: RegisterOptions, providers, batch_id: int,
                     phone_sid = getattr(got, "sid", "") or ""
                     item["phone_masked"] = sms_provider.mask_phone(phone)
                     item["provider_name"] = prow.name
+                    _note_provider_ok(db, prow)
                     break
                 except sms_provider.SmsError as exc:
                     last_phone_err = exc
@@ -311,6 +319,10 @@ def _item(job, idx: int, opts: RegisterOptions, providers, batch_id: int,
                     msg = f"{msg}：{last_phone_err.message}"
                     if last_phone_err.kind == sms_provider.KIND_CONFIG:
                         kind = E_NO_PROVIDER
+                    elif (last_phone_err.kind == sms_provider.KIND_HTTP
+                          and isinstance(last_phone_err.code, int)
+                          and 400 <= last_phone_err.code < 500):
+                        kind = E_CONFIG
                 raise RegisterError(msg, kind, STEP_PHONE)
             _done(STEP_PHONE, f"{item['provider_name']} {item['phone_masked']}")
 
@@ -320,11 +332,12 @@ def _item(job, idx: int, opts: RegisterOptions, providers, batch_id: int,
             reject = register_env.phone_reject_reason(
                 phone,
                 allow_virtual=(opts.card_type != "physical"),
-                require_virtual=(opts.card_type == "virtual"))
+                require_virtual=(opts.card_type == "virtual"),
+                country_code=opts.country_code)
             if reject:
                 # 虚拟号段落这里：立刻释放（别占着平台库存），并换一个号。
                 try:
-                    provider.release(phone)
+                    provider.release(phone, phone_sid)
                 except Exception:
                     pass
                 #: 置空让 finally 不再释放一次 —— 重复释放虽然多数平台幂等，
@@ -347,7 +360,7 @@ def _item(job, idx: int, opts: RegisterOptions, providers, batch_id: int,
                         f"（{reject}）：{hint}", E_NO_PHONE, STEP_PHONE)
                 #: 单次不符合：换号重试（不动 no_retry，让 for 循环继续）。
                 raise RegisterError(reject, E_NO_PHONE, STEP_PHONE)
-            register_env.mark_used(phone)
+            register_env.mark_used(phone, country_code=opts.country_code)
 
             # ---- 3) 铺授权链（带独立出口与 UA） ----
             item["step"] = STEP_LOGIN
@@ -358,6 +371,13 @@ def _item(job, idx: int, opts: RegisterOptions, providers, batch_id: int,
                         proxy=_lease_url(lease),
                         ua=register_env.pick_ua(idx),
                         accept_language=register_env.pick_language(idx))
+                    if provider_row is not None:
+                        sess.sms_meta = {
+                            "sms_provider_id": provider_row.id,
+                            "sms_provider_name": provider_row.name or "",
+                            "sms_project_id": opts.project_id or provider_row.default_project_id or "",
+                            "sms_engine": opts.engine or provider_row.default_engine or "",
+                        }
             except Exception as exc:
                 if proxy_row is not None:
                     proxy_pool.report_fail(db, proxy_row.id, f"登录链失败：{exc}")
@@ -371,8 +391,23 @@ def _item(job, idx: int, opts: RegisterOptions, providers, batch_id: int,
             item["step"] = STEP_SEND
             try:
                 with wb_login.upstream_slot("register"):
-                    wb_login.send_sms(sess, phone, "86")
+                    wb_login.send_sms(sess, phone, opts.country_code)
             except Exception as exc:
+                if getattr(exc, "reason", "") == "need_captcha":
+                    #: 该号码不是失败，而是被上游要求人工过图形验证。保留
+                    #: Tiger 激活，让用户到 /join 用同一个号码走官方页面接力；
+                    #: finally 不再自动释放，号码窗口内用户可继续使用。
+                    keep_number = True
+                    no_retry = True
+                    local_phone = register_env.normalize_phone(phone, opts.country_code)
+                    item["manual_phone"] = local_phone
+                    item["manual_country"] = opts.country_code
+                    item["manual_url"] = (
+                        f"/join?country={opts.country_code}&mobile={local_phone}")
+                    raise RegisterError(
+                        "需要人工完成腾讯安全验证：号码已保留。请点击「人工验证」，"
+                        "在官方页面完成验证并登录；完成后账号会自动入池。",
+                        E_CAPTCHA, STEP_SEND) from exc
                 raise RegisterError(f"上游发码失败：{exc}", E_SEND, STEP_SEND) from exc
             _done(STEP_SEND, "已下发短信")
 
@@ -464,7 +499,7 @@ def _item(job, idx: int, opts: RegisterOptions, providers, batch_id: int,
             # 这一段刻意只做清理、不做判断。曾经把 `return`/`continue` 写进
             # finally：虽然能跑，但会**吞掉**清理过程中抛出的异常，出问题时
             # 日志干净得像成功了 —— 这种「安静的错误」比崩溃难查十倍。
-            if phone and provider is not None:
+            if phone and provider is not None and not keep_number:
                 try:
                     if provider.release(phone, phone_sid):
                         #: 成功也留痕。否则「这个号到底还占没占着库存、这笔钱有没有
@@ -477,6 +512,9 @@ def _item(job, idx: int, opts: RegisterOptions, providers, batch_id: int,
                 except Exception as exc:
                     item["trace"].append({"step": "release", "ok": False,
                                           "kind": E_RELEASE, "msg": str(exc)[:200]})
+            if keep_number and phone:
+                item["trace"].append({"step": "release", "ok": False, "kind": "manual",
+                                      "msg": "号码保留用于人工验证，未自动释放"})
             if sess is not None:
                 try:
                     sess.close()
@@ -505,6 +543,27 @@ def _item(job, idx: int, opts: RegisterOptions, providers, batch_id: int,
     item["duration_ms"] = int((time.perf_counter() - started) * 1000)
     item["step"] = item["step"] or STEP_DONE
     return item
+
+
+def _note_provider_ok(db, provider_row) -> None:
+    """成功拿到号码时清掉平台的历史失败提示，避免“状态正常 + 红字报错”。"""
+    pid = getattr(provider_row, "id", None)
+    if not pid:
+        return
+    try:
+        row = db.get(SmsProvider, pid)
+        if row is None:
+            return
+        row.state = "ok"
+        row.cool_until = None
+        row.fail_streak = 0
+        row.last_error = ""
+        db.commit()
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
 
 
 def _note_provider_failure(db, provider_row, exc: RegisterError) -> None:
@@ -543,7 +602,7 @@ def _post_success(db, account_id: int, phone: str, opts: RegisterOptions) -> Non
         acc = db.get(Account, account_id)
         if acc is not None:
             prefix = settings.REG_NAME_PREFIX or ""
-            tail = register_env.normalize_phone(phone)[-4:]
+            tail = register_env.normalize_phone(phone, opts.country_code)[-4:]
             if prefix and tail:
                 acc.name = f"{prefix}{tail}"
                 db.commit()
@@ -618,6 +677,9 @@ def _worker(opts: RegisterOptions):
                 "error_kind": item["error_kind"], "error_msg": item["error_msg"],
                 "uid": item["uid"], "account_id": item["account_id"],
                 "attempts": item["attempts"], "duration_ms": item["duration_ms"],
+                "manual_phone": item.get("manual_phone", ""),
+                "manual_country": item.get("manual_country", ""),
+                "manual_url": item.get("manual_url", ""),
             })
             job.beat(f"#{slot}")
 

@@ -324,6 +324,8 @@ class PhoneLoginSession:
     #: 会话级出口代理（`http://user:pass@host:port`）。空字符串＝直连。
     #: 只影响本会话自己的 httpx.Client，不碰进程级环境变量，也不影响网关。
     proxy: str = ""
+    #: 接码平台来源信息（自助取号时由路由层挂到会话上，入库时写入账号）。
+    sms_meta: dict = field(default_factory=dict)
 
     def expired(self) -> bool:
         return (time.time() - self.created) > SESSION_TTL
@@ -808,6 +810,29 @@ def _fetch_credential(sess: PhoneLoginSession) -> dict:
     return data
 
 
+def _accounts_from_response(obj: dict) -> list:
+    """兼容 accounts / account / data 列表等上游返回形态。"""
+    if not isinstance(obj, dict):
+        return []
+    data = obj.get("data")
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        accounts = data.get("accounts")
+        if isinstance(accounts, list):
+            return accounts
+        one = data.get("account")
+        if isinstance(one, dict):
+            return [one]
+    return []
+
+
+def _jwt_sub(token: dict) -> str:
+    payload = _decode_jwt_payload(str(token.get("accessToken") or "")) or {}
+    sub = payload.get("sub")
+    return sub.strip() if isinstance(sub, str) else ""
+
+
 def _fetch_account(sess: PhoneLoginSession, credential: dict) -> dict:
     """用刚拿到的 token 拉一次账号信息（拿 uid / 昵称 / 手机号用于落库与展示）。"""
     token = credential["accessToken"]
@@ -824,9 +849,8 @@ def _fetch_account(sess: PhoneLoginSession, credential: dict) -> dict:
     obj = _upstream_json(r)
     if obj.get("code") != 0:
         return {}
-    data = obj.get("data") or {}
-    accounts = data.get("accounts") or []
-    return accounts[0] if accounts else {}
+    accounts = _accounts_from_response(obj)
+    return accounts[0] if accounts and isinstance(accounts[0], dict) else {}
 
 
 def verify_sms(sess: PhoneLoginSession, code: str) -> dict:
@@ -937,8 +961,13 @@ def build_credential_json(token: dict, account: dict) -> str:
     expires_in = int(token.get("expiresIn") or 0)
     refresh_expires_in = int(token.get("refreshExpiresIn") or 0)
 
+    uid = str(account.get("uid") or account.get("userId") or "")
+    if not uid:
+        uid = _jwt_sub(token)
+        if uid:
+            _logger.warning("wb_login: accounts 未返回 uid，使用 accessToken.sub 回退")
     acct = {
-        "uid": str(account.get("uid") or ""),
+        "uid": uid,
         "nickname": str(account.get("nickname") or ""),
         "uin": str(account.get("uin") or ""),
         "type": str(account.get("type") or "personal"),
@@ -1273,8 +1302,8 @@ def build_credential_from_token(token: dict) -> tuple[str, dict]:
                          "X-No-Department-Info": "true"})
             obj = _upstream_json(r)
             if obj.get("code") == 0:
-                accts = ((obj.get("data") or {}).get("accounts")) or []
-                account = accts[0] if accts else {}
+                accts = _accounts_from_response(obj)
+                account = accts[0] if accts and isinstance(accts[0], dict) else {}
     except Exception as e:
         _logger.warning("wb_login: 取账号信息失败（继续用 token 里的信息）：%s", e)
 

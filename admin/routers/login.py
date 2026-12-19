@@ -35,7 +35,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from admin import wb_login
+from admin import self_register, wb_login
 from admin.db import get_db
 from admin.models import Account
 from admin.ratelimit import client_ip_from_request
@@ -121,6 +121,7 @@ class SendIn(BaseModel):
     sid: str
     mobile: str
     country_code: str = "86"
+    sms_token: str = ""
 
 
 class VerifyIn(BaseModel):
@@ -150,6 +151,70 @@ def _clean_nick(v) -> str:
     return "" if s.lower() in ("null", "none", "undefined") else s
 
 
+def _attach_sms_meta(sess, token: str) -> None:
+    """把自助取号 token 的平台/项目信息挂到当前 WorkBuddy 登录会话。"""
+    if not token:
+        return
+    try:
+        info = self_register.get_activation(token)
+    except Exception:
+        info = None
+    if not info:
+        return
+    sess.sms_meta = {
+        "sms_provider_id": info.get("provider_id"),
+        "sms_provider_name": info.get("provider_name") or "",
+        "sms_project_id": info.get("project_id") or "",
+        "sms_engine": info.get("engine") or "",
+        "phone": info.get("mobile") or "",
+        "phone_country_code": info.get("country_code") or "86",
+    }
+    if info.get("mobile"):
+        sess.mobile = str(info["mobile"])
+    if info.get("country_code"):
+        sess.country_code = str(info["country_code"]).lstrip("+")
+
+
+def _merge_sms_meta(sess, meta: dict) -> dict:
+    """合并会话里的手机号/接码平台映射；登录正式结果里没有 phoneNumber 时尤其重要。"""
+    meta = dict(meta or {})
+    sm = getattr(sess, "sms_meta", {}) or {}
+    for key in ("sms_provider_id", "sms_provider_name", "sms_project_id",
+                "sms_engine", "phone", "phone_country_code"):
+        if sm.get(key) not in (None, ""):
+            meta[key] = sm[key]
+    mobile = getattr(sess, "mobile", "") or ""
+    cc = getattr(sess, "country_code", "") or ""
+    if mobile:
+        meta["phone"] = mobile
+    if cc:
+        meta["phone_country_code"] = str(cc).lstrip("+")
+    return meta
+
+
+def _apply_sms_meta(acc: Account, meta: dict) -> None:
+    """把手机号与接码平台来源写入账号记录（空值不覆盖已有映射）。"""
+    if not isinstance(acc, Account) or not isinstance(meta, dict):
+        return
+    phone = "".join(ch for ch in str(meta.get("phone") or "") if ch.isdigit())
+    if phone:
+        acc.phone = phone
+        cc = str(meta.get("phone_country_code") or "").strip().lstrip("+")
+        if cc:
+            acc.phone_country_code = cc
+        elif not acc.phone_country_code:
+            acc.phone_country_code = "86"
+    if meta.get("sms_provider_id") not in (None, ""):
+        try:
+            acc.sms_provider_id = int(meta["sms_provider_id"])
+        except (TypeError, ValueError):
+            pass
+    if meta.get("sms_project_id") not in (None, ""):
+        acc.sms_project_id = str(meta["sms_project_id"])
+    if meta.get("sms_engine") not in (None, ""):
+        acc.sms_engine = str(meta["sms_engine"])
+
+
 def _verify_and_store(sess, code: str, db: Session, account_id: Optional[int] = None) -> dict:
     """登录收尾的**唯一**实现：校验验证码 → 换凭证 → 双重校验 → 入池去重。
 
@@ -163,7 +228,8 @@ def _verify_and_store(sess, code: str, db: Session, account_id: Optional[int] = 
         result = wb_login.verify_sms(sess, code)
     except wb_login.WbLoginError as e:
         raise _fail(e, 502)
-    out = _store_verified_credential(result["credential"], result["meta"] or {}, db, account_id=account_id)
+    meta = _merge_sms_meta(sess, result["meta"] or {})
+    out = _store_verified_credential(result["credential"], meta, db, account_id=account_id)
     out["invitation"] = wb_login.try_bind_invitation(sess, result["credential"])
     return out
 
@@ -222,6 +288,7 @@ def _store_verified_credential(credential: str, meta: dict, db: Session, account
         if account_id is not None:
             from admin.routers.accounts import _reauthenticate_account
             acc = _reauthenticate_account(db, account_id, credential, profile, balance)
+            _apply_sms_meta(acc, meta)
             db.commit()
             return {"duplicated": True, "message": "原账号重新登录成功，历史记录与绑定已保留",
                     "uid": acc.uid, "live_ok": live_ok, "live_msg": live_msg,
@@ -299,6 +366,7 @@ def _store_locked(credential: str, meta: dict, balance: dict, uid: str,
         existing.cool_until = None
         existing.cool_kind = ""
         _apply_balance(existing)
+        _apply_sms_meta(existing, meta)
         db.commit()
         db.refresh(existing)
         _logger.info("wb_login: 账号已刷新 uid=%s id=%s 余额=%s/%s",
@@ -324,6 +392,7 @@ def _store_locked(credential: str, meta: dict, balance: dict, uid: str,
                 or uid or "未命名")
     acc.status = "active"
     _apply_balance(acc)
+    _apply_sms_meta(acc, meta)
     db.add(acc)
     db.commit()
     db.refresh(acc)
@@ -473,6 +542,7 @@ class JoinIn(BaseModel):
     mobile: str = ""
     country_code: str = "86"
     sms_code: str = ""
+    sms_token: str = ""
 
 
 def _mask_name(name: str) -> str:
@@ -761,6 +831,9 @@ def join_verify(body: JoinIn, request: Request, db: Session = Depends(get_db)):
 
 class OfficialIn(BaseModel):
     sid: Optional[str] = ""
+    sms_token: str = ""
+    mobile: str = ""
+    country_code: str = ""
 
 
 @public_router.post("/api/join/official/start")
@@ -771,6 +844,11 @@ def join_official_start(body: OfficialIn, request: Request):
             sess = wb_login.start_official_login()
         except wb_login.WbLoginError as e:
             raise _fail(e, 502)
+    _attach_sms_meta(sess, body.sms_token)
+    if body.mobile:
+        sess.mobile = "".join(ch for ch in body.mobile if ch.isdigit())
+    if body.country_code:
+        sess.country_code = str(body.country_code).lstrip("+")
     return {"sid": sess.sid, "auth_url": sess.plugin_auth_url}
 
 
@@ -824,6 +902,7 @@ def join_official_poll(body: OfficialIn, request: Request, db: Session = Depends
         try:
             with _upstream_slot("poll_finalize"):
                 credential, meta = wb_login.build_credential_from_token(token)
+                meta = _merge_sms_meta(sess, meta)
                 out = _store_verified_credential(credential, meta, db)
                 out["invitation"] = wb_login.try_bind_invitation(sess, credential)
         except HTTPException as he:

@@ -23,7 +23,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from admin import (proxy_health, proxy_pool, proxy_source, register_env,
-                   register_job, sms_provider, sms_templates)
+                   register_job, self_register, sms_provider, sms_templates)
 from admin.config import settings
 from admin.db import get_db
 from admin.models import (ProxyEndpoint, ProxySource, RegisterBatch,
@@ -698,6 +698,7 @@ def probe_provider(pid: int, db: Session = Depends(get_db)):
         row.state = "ok"
         row.cool_until = None
         row.fail_streak = 0
+        row.last_error = ""
         row.ok_count = (row.ok_count or 0) + 1
     else:
         row.state = "error"
@@ -744,6 +745,62 @@ def push_inbox_code(pid: int, code: str = Query(..., min_length=4, max_length=8)
 
 
 # ---------------------------------------------------------------------------
+# 自助注册向导（显式单步动作，不自动重试/换号）
+# ---------------------------------------------------------------------------
+
+
+class SelfTakeIn(BaseModel):
+    provider_id: int
+    project_id: str = ""
+    engine: str = ""
+    country_code: str = "86"
+    card_type: str = "all"
+    phone: str = ""
+
+
+class SelfTokenIn(BaseModel):
+    token: str
+
+
+@router.post("/self/phone")
+def self_take_phone(payload: SelfTakeIn):
+    _require_enabled()
+    try:
+        activation = self_register.take_phone(
+            payload.provider_id, project_id=payload.project_id,
+            engine=payload.engine, country_code=payload.country_code,
+            card_type=payload.card_type)
+    except self_register.SelfRegisterError as exc:
+        raise HTTPException(status_code=400, detail={"message": str(exc),
+                                                     "code": "self_phone_failed"}) from exc
+    return {"ok": True, "activation": activation}
+
+
+@router.post("/self/code")
+def self_poll_code(payload: SelfTokenIn):
+    _require_enabled()
+    try:
+        return {"ok": True, **self_register.poll_code(payload.token)}
+    except self_register.SelfRegisterError as exc:
+        raise HTTPException(status_code=400, detail={"message": str(exc),
+                                                     "code": "self_code_failed"}) from exc
+
+
+@router.post("/self/release")
+def self_release(payload: SelfTokenIn):
+    _require_enabled()
+    try:
+        ok = self_register.release(payload.token)
+    except self_register.SelfRegisterError as exc:
+        raise HTTPException(status_code=400, detail={"message": str(exc),
+                                                     "code": "self_release_failed"}) from exc
+    if not ok:
+        raise HTTPException(status_code=400, detail={
+            "message": "号码释放未成功，可稍后再试", "code": "self_release_failed"})
+    return {"ok": True, "released": True}
+
+
+# ---------------------------------------------------------------------------
 # 批次任务
 # ---------------------------------------------------------------------------
 
@@ -758,6 +815,7 @@ class StartIn(BaseModel):
     project_name: str = ""
     engine: str = ""
     card_type: str = "all"
+    country_code: str = "86"
     isp: str = ""
     province: str = ""
     paragraph: str = ""
@@ -772,7 +830,14 @@ class StartIn(BaseModel):
 @router.post("/start")
 def start_register(payload: StartIn, db: Session = Depends(get_db)):
     _require_enabled()
-    opts = register_job.RegisterOptions(**payload.model_dump())
+    cc = str(payload.country_code or "86").strip().lstrip("+")
+    if cc not in ("86", "852", "853"):
+        raise HTTPException(status_code=400, detail={
+            "message": "仅支持 +86 / +852 / +853 号码",
+            "code": "bad_country_code"})
+    data = payload.model_dump()
+    data["country_code"] = cc
+    opts = register_job.RegisterOptions(**data)
     opts = opts.normalized()
     #: 预检：宁可在点按钮时就把话说清楚，也别让整批号白跑一趟。
     warnings: list[str] = []

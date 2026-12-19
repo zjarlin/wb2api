@@ -50,6 +50,9 @@ INVALID_PREFIXES = ("110", "111", "112", "113", "114", "115", "116", "117",
                     "118", "119", "120", "122", "124", "125", "126", "128",
                     "129", "100", "106")
 
+#: 批量注册支持的手机号国家/地区码（与 wb_login.MOBILE_PATTERNS 对齐）。
+SUPPORTED_COUNTRY_CODES = ("86", "852", "853")
+
 _re_lock = threading.Lock()
 _used_phones: set[str] = set()
 _ua_cursor = 0
@@ -72,19 +75,36 @@ def pick_language(seed: int | None = None) -> str:
     return random.choice(LANGUAGE_POOL)
 
 
-def normalize_phone(phone: str) -> str:
-    """归一成 11 位纯数字。
+def normalize_country_code(country_code: str | None) -> str:
+    """把国家/地区码归一成不带加号的字符串；空值按 +86 处理。"""
+    cc = str(country_code or "86").strip().lstrip("+")
+    return cc or "86"
+
+
+def _phone_key(country_code: str, digits: str) -> str:
+    return f"{normalize_country_code(country_code)}:{digits}"
+
+
+def normalize_phone(phone: str, country_code: str = "86") -> str:
+    """归一成所选国家/地区的本地纯数字。
 
     接码平台回号格式五花八门：`+86 138-0000-1111`、`8613800001111`、
-    `138 0000 1111` 都见过。国际前缀要剥掉 —— 上游发码接口收到
-    `8613800001111` 会当成非法号码直接拒，而错误信息里只说「号码错误」，
-    排查起来极费时间（这条是测试打出来的真实坑）。
+    `+852 9123 4567`、`00852 9123 4567` 都见过。国际前缀要剥掉 —— 上游发码
+    接口收到 `8613800001111` 会当成非法号码直接拒，而错误信息里只说「号码错误」。
     """
+    cc = normalize_country_code(country_code)
     digits = re.sub(r"\D", "", phone or "")
-    if len(digits) == 13 and digits.startswith("86"):
-        digits = digits[2:]
-    elif len(digits) == 15 and digits.startswith("0086"):
-        digits = digits[4:]
+    if cc == "86":
+        if len(digits) == 13 and digits.startswith("86"):
+            digits = digits[2:]
+        elif len(digits) == 15 and digits.startswith("0086"):
+            digits = digits[4:]
+    elif cc in ("852", "853"):
+        local_len = 8
+        if len(digits) == local_len + len(cc) and digits.startswith(cc):
+            digits = digits[len(cc):]
+        elif len(digits) == local_len + len(cc) + 2 and digits.startswith("00" + cc):
+            digits = digits[2 + len(cc):]
     return digits
 
 
@@ -102,20 +122,30 @@ def virtual_prefixes() -> tuple[str, ...]:
     return parts or VIRTUAL_PREFIXES
 
 
-def is_virtual(phone: str) -> bool:
-    digits = normalize_phone(phone)
+def is_virtual(phone: str, country_code: str = "86") -> bool:
+    if normalize_country_code(country_code) != "86":
+        return False
+    digits = normalize_phone(phone, "86")
     return len(digits) == 11 and digits[:3] in virtual_prefixes()
 
 
-def is_invalid(phone: str) -> bool:
-    digits = normalize_phone(phone)
-    if len(digits) != 11 or not digits.startswith("1"):
-        return True
-    return digits[:3] in INVALID_PREFIXES
+def is_invalid(phone: str, country_code: str = "86") -> bool:
+    cc = normalize_country_code(country_code)
+    digits = normalize_phone(phone, cc)
+    if cc == "86":
+        if len(digits) != 11 or not digits.startswith("1"):
+            return True
+        return digits[:3] in INVALID_PREFIXES
+    if cc == "852":
+        return len(digits) != 8 or digits[0] not in "456789"
+    if cc == "853":
+        return len(digits) != 8 or not digits.startswith("6")
+    return True
 
 
 def phone_reject_reason(phone: str, allow_virtual: bool = True,
-                        require_virtual: bool = False) -> str:
+                        require_virtual: bool = False,
+                        country_code: str = "86") -> str:
     """返回拒绝原因（空字符串 = 可用）。批量注册用它做「取号后的第一道过滤」。
 
     三个参数对应面板上「卡类型」的三档：
@@ -128,27 +158,34 @@ def phone_reject_reason(phone: str, allow_virtual: bool = True,
     实际等于「仅实体号」—— 用户选「不限」仍然被拦 170/171，看着像下拉框没生效。
     现在「不限」就是真的不限，只有明确选「仅实体号」才会拦。
     """
-    digits = normalize_phone(phone)
+    cc = normalize_country_code(country_code)
+    digits = normalize_phone(phone, cc)
     if not digits:
         return "号码为空"
-    if is_invalid(digits):
-        return "号码不合法（非 11 位手机号或服务号段）"
-    virtual = is_virtual(digits)
-    if require_virtual and not virtual:
-        return f"当前只收虚拟号段（{('/'.join(virtual_prefixes()))}），这个是实体号"
-    if not allow_virtual and not require_virtual and virtual:
-        return f"虚拟号段（{'/'.join(virtual_prefixes())}），当前设置只收实体号"
+    if is_invalid(digits, cc):
+        if cc == "86":
+            return "号码不合法（非 11 位手机号或服务号段）"
+        return f"号码不合法（不符合 +{cc} 手机号规则）"
+    if cc == "86":
+        virtual = is_virtual(digits, cc)
+        if require_virtual and not virtual:
+            return f"当前只收虚拟号段（{('/'.join(virtual_prefixes()))}），这个是实体号"
+        if not allow_virtual and not require_virtual and virtual:
+            return f"虚拟号段（{'/'.join(virtual_prefixes())}），当前设置只收实体号"
+    elif require_virtual:
+        return f"+{cc} 暂不支持虚拟号段筛选"
     with _re_lock:
-        if digits in _used_phones:
+        if _phone_key(cc, digits) in _used_phones:
             return "本进程内已用过该号码"
     return ""
 
 
-def mark_used(phone: str) -> None:
-    digits = normalize_phone(phone)
+def mark_used(phone: str, country_code: str = "86") -> None:
+    cc = normalize_country_code(country_code)
+    digits = normalize_phone(phone, cc)
     if digits:
         with _re_lock:
-            _used_phones.add(digits)
+            _used_phones.add(_phone_key(cc, digits))
 
 
 def reset_used() -> None:

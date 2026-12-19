@@ -23,6 +23,13 @@ class Account(Base):
     uid = Column(String(120), default="")
     enterprise_id = Column(String(120), default="")
     domain = Column(String(120), default="")
+    #: 最近一次手机号登录/接码注册关联的手机号与接码平台映射。
+    #: phone 只存本地号码（不含 +86），国家码单独存；供账号池展示与“重新接码”。
+    phone = Column(String(32), default="")
+    phone_country_code = Column(String(8), default="")
+    sms_provider_id = Column(Integer, nullable=True, default=None)
+    sms_project_id = Column(String(64), default="")
+    sms_engine = Column(String(64), default="")
     auth_json = Column(Text, nullable=False)  # 原始 .info 内容（含 token）
     status = Column(String(16), default="active")  # active | disabled
     balance_total = Column(Integer, default=0)
@@ -611,3 +618,20 @@ class RegisterItem(Base):
     duration_ms = Column(Integer, default=0)
     created_at = Column(DateTime, default=datetime.utcnow)
     finished_at = Column(DateTime, nullable=True)
+
+
+class SelfActivation(Base):
+    """自助注册向导的单次取号记录（按 token 持久化，重启后可继续取码/释放）。"""
+    __tablename__ = "self_activations"
+
+    token = Column(String(64), primary_key=True)
+    provider_id = Column(Integer, nullable=False, index=True)
+    provider_name = Column(String(120), default="")
+    phone = Column(String(64), default="")
+    mobile = Column(String(32), default="")
+    full_phone = Column(String(64), default="")
+    country_code = Column(String(8), default="86")
+    project_id = Column(String(64), default="")
+    engine = Column(String(64), default="")
+    sid = Column(String(128), default="")
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)

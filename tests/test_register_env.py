@@ -65,3 +65,20 @@ def test_used_numbers_are_rejected_within_process():
         assert "已用过" in register_env.phone_reject_reason("13900002222")
     finally:
         register_env.reset_used()
+
+
+def test_normalize_hk_and_macau_phone_numbers():
+    assert register_env.normalize_phone("+852 9123 4567", "852") == "91234567"
+    assert register_env.normalize_phone("85291234567", "852") == "91234567"
+    assert register_env.normalize_phone("00852 9123 4567", "852") == "91234567"
+    assert register_env.normalize_phone("+853 6123 4567", "853") == "61234567"
+    assert register_env.normalize_phone("85361234567", "853") == "61234567"
+    assert register_env.normalize_phone("00853 6123 4567", "853") == "61234567"
+
+
+def test_hk_and_macau_mobile_validation():
+    assert register_env.phone_reject_reason("91234567", country_code="852") == ""
+    assert register_env.phone_reject_reason("61234567", country_code="853") == ""
+    assert register_env.phone_reject_reason("12345678", country_code="852") != ""
+    assert register_env.phone_reject_reason("51234567", country_code="853") != ""
+    assert register_env.phone_reject_reason("61234567", country_code="853", require_virtual=True) != ""

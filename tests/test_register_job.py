@@ -237,3 +237,9 @@ def test_start_refuses_when_disabled(monkeypatch):
     with pytest.raises(rj.RegisterError) as err:
         rj.start(rj.RegisterOptions(count=1))
     assert err.value.kind == rj.E_CONFIG
+
+
+def test_options_normalize_hk_phone_list_with_country_code():
+    opts = _opts(country_code="852", phones=["+852 9123 4567", "852 9234 5678"])
+    assert opts.country_code == "852"
+    assert opts.phones == ["91234567", "92345678"]

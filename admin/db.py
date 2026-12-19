@@ -175,6 +175,11 @@ def init_db() -> bool:
         _ensure_column("usage_logs", "diagnostic_json", "TEXT", "NULL")
 
         # 迁移：给 accounts 表加稳定性状态机字段
+        _ensure_column("accounts", "phone", "VARCHAR(32)", "DEFAULT ''")
+        _ensure_column("accounts", "phone_country_code", "VARCHAR(8)", "DEFAULT ''")
+        _ensure_column("accounts", "sms_provider_id", "INT", "NULL")
+        _ensure_column("accounts", "sms_project_id", "VARCHAR(64)", "DEFAULT ''")
+        _ensure_column("accounts", "sms_engine", "VARCHAR(64)", "DEFAULT ''")
         _ensure_column("accounts", "err_count", "INT", "DEFAULT 0")
         _ensure_column("accounts", "cool_until", "DATETIME", "NULL")
         _ensure_column("accounts", "cool_kind", "VARCHAR(16)", "DEFAULT ''")

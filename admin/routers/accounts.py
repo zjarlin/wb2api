@@ -490,6 +490,11 @@ def list_accounts(_: bool = Depends(require_admin), db: Session = Depends(get_db
             "name": a.name,
             "uid": a.uid,
             "enterprise_id": a.enterprise_id,
+            "phone": a.phone or "",
+            "phone_country_code": a.phone_country_code or "",
+            "sms_provider_id": a.sms_provider_id,
+            "sms_project_id": a.sms_project_id or "",
+            "sms_engine": a.sms_engine or "",
             "domain": a.domain,
             "status": a.status,
             "max_in_flight": a.max_in_flight,
@@ -1663,6 +1668,23 @@ def patch_account(
             raise HTTPException(400, "并发上限必须是非负整数；留空跟随全局，0 表示不限")
     if "name" in body:
         acc.name = body["name"]
+    if "phone" in body:
+        acc.phone = "".join(ch for ch in str(body.get("phone") or "") if ch.isdigit())
+    if "phone_country_code" in body:
+        acc.phone_country_code = str(body.get("phone_country_code") or "").strip().lstrip("+")
+    if "sms_provider_id" in body:
+        value = body.get("sms_provider_id")
+        if value in (None, ""):
+            acc.sms_provider_id = None
+        else:
+            try:
+                acc.sms_provider_id = int(value)
+            except (TypeError, ValueError):
+                raise HTTPException(400, "sms_provider_id 必须是整数")
+    if "sms_project_id" in body:
+        acc.sms_project_id = str(body.get("sms_project_id") or "")
+    if "sms_engine" in body:
+        acc.sms_engine = str(body.get("sms_engine") or "")
     if "status" in body and body["status"] in ("active", "disabled"):
         acc.status = body["status"]
         if acc.status == 'disabled' and acc.cool_kind == 'session_dead':

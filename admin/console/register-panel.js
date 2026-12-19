@@ -23,7 +23,7 @@ window.WBRegister = (() => {
     login_start: "铺授权链失败", sms_send: "上游发码失败",
     verify_timeout: "等码超时", verify_reject: "上游拒绝验证码",
     credential_invalid: "凭证校验不过", duplicate: "号已存在",
-    proxy_dead: "代理不可用", config: "配置问题", stopped: "已停止",
+    proxy_dead: "代理不可用", config: "配置问题", need_captcha: "需人工验证", stopped: "已停止",
     internal: "内部错误",
   };
 
@@ -255,13 +255,16 @@ window.WBRegister = (() => {
         const result = it.ok
           ? `<span class="reg-badge reg-ok">成功</span>`
           : `<span class="reg-badge reg-bad">${e(KIND_LABELS[it.error_kind] || it.error_kind || "失败")}</span>`;
+        const manual = it.manual_url
+          ? `<a class="console-btn quiet" style="margin-left:6px" href="${e(it.manual_url)}" target="_blank" rel="noopener noreferrer">人工验证</a>`
+          : "";
         return `<tr>
           <td>#${e(it.idx)}</td>
           <td class="font-mono">${e(it.phone || "—")}</td>
           <td>${e(it.provider || "—")}</td>
           <td>${e(it.proxy || "直连")}</td>
           <td>${e(step)}</td>
-          <td>${result}</td>
+          <td>${result}${manual}</td>
           <td class="text-right font-mono">${it.duration_ms ? Math.round(it.duration_ms / 1000) + "s" : "—"}</td>
           <td class="text-xs">${e(it.error_msg || (it.ok ? "已入池" : ""))}</td>
         </tr>`;
@@ -836,6 +839,7 @@ window.WBRegister = (() => {
       interval_between: Number($safe("regInterval")?.value || 0),
       proxy_strategy: $safe("regStrategy")?.value || "round_robin",
       card_type: $safe("regCardType")?.value || "all",
+      country_code: $safe("regCountry")?.value || "86",
       max_wait: Number($safe("regMaxWait")?.value || 0),
       max_retries: Number($safe("regRetries")?.value || 0),
       provider_chain: providers.map(p => p.id),

@@ -37,7 +37,7 @@ _logger = logging.getLogger(__name__)
 TEMPLATE_VARS = (
     "project_id", "project_name", "engine", "phone", "sid", "isp",
     "province", "paragraph", "ascription", "token", "keyword", "card_type",
-    "extra",
+    "extra", "country_code",
 )
 #: 动作名（对应 spec.endpoints 的 4 个键 + probe）。
 ACTIONS = ("list_projects", "get_phone", "get_code", "release")
@@ -268,6 +268,8 @@ def validate_spec(spec) -> dict:
     except re.error as exc:
         raise SmsSpecError(f"mapping.code_regex 不是合法正则：{exc}") from exc
     msg_path = str(mapping.get("msg_path") or "").strip()
+    error_path = str(mapping.get("error_path") or "").strip()
+    error_msg_path = str(mapping.get("error_msg_path") or "").strip()
 
     success = mapping.get("success") or {}
     if not isinstance(success, dict):
@@ -297,6 +299,18 @@ def validate_spec(spec) -> dict:
     release = spec.get("release") or {}
     idempotent = bool(release.get("idempotent", True)) if isinstance(release, dict) else True
 
+    #: 某些平台的「取号地区」不是电话区号，而是平台内部 ID（Tiger: 852→14, 853→20）。
+    #: 用单独映射，不让通用层猜平台编号。
+    country_engine_map = spec.get("country_engine_map") or {}
+    if not isinstance(country_engine_map, dict):
+        raise SmsSpecError("country_engine_map 必须是对象")
+    norm_ce_map = {}
+    for k, v in country_engine_map.items():
+        kk = str(k).strip().lstrip("+")
+        vv = str(v).strip()
+        if kk and vv:
+            norm_ce_map[kk] = vv
+
     return {
         "base_url": base_url,
         "auth": {"mode": mode, "key_name": key_name, "prefix": prefix},
@@ -305,10 +319,13 @@ def validate_spec(spec) -> dict:
             "phone_path": phone_path, "sid_path": sid_path,
             "code_path": code_path, "code_regex": code_regex,
             "msg_path": msg_path,
+            "error_path": error_path,
+            "error_msg_path": error_msg_path,
             "success": {"path": succ_path, "values": succ_values},
         },
         "limits": norm_limits,
         "release": {"idempotent": idempotent},
+        "country_engine_map": norm_ce_map,
         "headers": spec.get("headers") if isinstance(spec.get("headers"), dict) else {},
         "verify": bool(spec.get("verify", True)),
         "note": str(spec.get("note") or ""),
@@ -429,6 +446,11 @@ class GenericRestProvider:
     def _call(self, action: str, ctx: dict | None = None) -> dict:
         ctx = dict(ctx or {})
         ctx.setdefault("token", self.token)
+        if action == "get_phone" and not ctx.get("engine") and ctx.get("country_code"):
+            mapped = (self.spec.get("country_engine_map") or {}).get(
+                str(ctx.get("country_code")).lstrip("+"))
+            if mapped:
+                ctx["engine"] = mapped
         ep = self.spec["endpoints"].get(action)
         if not ep:
             raise SmsError(f"spec 未配置 endpoints.{action}", kind=KIND_CONFIG)
@@ -482,8 +504,15 @@ class GenericRestProvider:
                 text = resp.text or ""
                 self._log(action, True, resp.status_code, elapsed, "", "", text)
                 if resp.status_code >= 400:
-                    err = SmsError(f"HTTP {resp.status_code}",
-                                   kind=KIND_HTTP, code=resp.status_code,
+                    detail = ""
+                    try:
+                        ej = resp.json()
+                        if isinstance(ej, dict):
+                            detail = str(ej.get("details") or ej.get("title") or "")
+                    except Exception:
+                        pass
+                    msg = f"HTTP {resp.status_code}" + (f": {detail}" if detail else "")
+                    err = SmsError(msg, kind=KIND_HTTP, code=resp.status_code,
                                    raw={"head": sanitize_head(text)})
                     # 4xx 多数是配置/鉴权问题，重试没意义；5xx 值得重试。
                     if resp.status_code < 500:
@@ -533,7 +562,17 @@ class GenericRestProvider:
         raise err
 
     def _check_success(self, obj: dict, action: str) -> None:
-        succ = self.spec["mapping"]["success"]
+        mapping = self.spec["mapping"]
+        err_path = mapping.get("error_path") or ""
+        if err_path:
+            err_code = json_path(obj, err_path)
+            if err_code not in (None, "", 0, False):
+                err_msg_path = mapping.get("error_msg_path") or ""
+                err_msg = str(json_path(obj, err_msg_path, "") or "") if err_msg_path else ""
+                raise SmsError(err_msg or f"平台返回 {err_path}={err_code}",
+                               kind=KIND_BUSINESS, code=err_code,
+                               raw={"head": sanitize_head(json.dumps(obj, ensure_ascii=False))})
+        succ = mapping["success"]
         if not succ["path"]:
             return  # 未声明成功判据：HTTP 2xx 即认为成功
         got = json_path(obj, succ["path"])
@@ -576,7 +615,7 @@ class GenericRestProvider:
         container = json_path(obj, path) if path else None
         if container is None:
             # 常见兜底：data 是数组 / data.list 是数组 / 顶层就是数组
-            for candidate in ("data", "data.list", "list", "projects", "result"):
+            for candidate in ("data", "data.list", "list", "projects", "services", "result"):
                 got = json_path(obj, candidate)
                 if isinstance(got, list):
                     container = got
