@@ -2828,7 +2828,7 @@ function consoleIcon(name) {
 
 function accountActionDescription(title) {
   const descriptions = {
-    '重新接码':'使用已关联手机号重新接码并更新原账号凭证',
+    '重新接码':'重新绑定已关联手机号并轮询接码平台短信；不发送、不自动提交登录验证码',
     '成长任务':'查看任务进度，完成任务并领取奖励',
     '猫猫旅行':'查看旅行状态，派出或领取奖励',
     '积分明细（逐包到期日）':'查看积分包余额、有效期与到期风险',
@@ -3035,7 +3035,7 @@ function accRow(a) {
     <td class="tnum text-right" data-label="总积分" style="color:var(--fg-muted)">${a.balance_total}</td>
     <td class="tnum text-right font-medium" data-label="剩余" style="color:${a.balance_remain>0?'var(--ok,#059669)':'var(--danger)'}">${a.balance_remain}</td>
     <td data-label="积分到期">${accExpiryCell(a)}${a.credits_collection ? `<small class="billing-state" data-tooltip="账单采集状态" data-tooltip-description="${esc((a.credits_collection.compatibility_fallback ? '兼容接口快照' : a.credits_collection.snapshot_preserved ? '保留上次完整快照' : '三路完整快照') + ' · ' + (a.credits_collection.failed_sources || []).join(' / ') + (a.credits_collection.remaining_difference == null ? '' : ' · 对账差值 ' + a.credits_collection.remaining_difference))}">${a.credits_collection.snapshot_preserved ? '采集不完整' : a.credits_collection.compatibility_fallback ? '兼容快照' : a.credits_collection.remaining_difference ? '账单有差异' : '三路已核对'}</small>` : ''}</td>
-    <td class="c-ops" data-label="操作"><button type="button" onclick="openResendSms(${a.id})" style="width:auto;border:1px solid var(--border);border-radius:8px;padding:4px 8px;margin-right:4px;color:var(--brand);font-weight:600" data-tooltip="重新接码" data-tooltip-description="使用当前关联手机号重新接码，自动轮询验证码并更新原账号">重新接码</button>${ops.map(([fn, ic, col, ttl]) =>
+    <td class="c-ops" data-label="操作"><button type="button" onclick="openResendSms(${a.id})" style="width:auto;border:1px solid var(--border);border-radius:8px;padding:4px 8px;margin-right:4px;color:var(--brand);font-weight:600" data-tooltip="重新接码" data-tooltip-description="仅重新绑定该手机号并轮询接码平台短信；不会向 WorkBuddy 发送验证码，也不会自动提交验证码">重新接码</button>${ops.map(([fn, ic, col, ttl]) =>
       `<button onclick="${fn}" class="${col}" data-tooltip="${ttl}" data-tooltip-description="${esc(accountActionDescription(ttl))}" aria-label="${ttl}">${consoleIcon(ic)}</button>`).join("")}</td>
   </tr>`;
 }
@@ -5019,7 +5019,7 @@ function _rsSupportsReuse(p) {
   return false;
 }
 
-let _rsTimer = null, _rsPolling = false, _rsAccountId = null, _rsActivation = null, _rsSid = "", _rsPollUntil = 0;
+let _rsTimer = null, _rsPolling = false, _rsAccountId = null, _rsActivation = null, _rsPollUntil = 0;
 
 function rsStop() {
   if (_rsTimer) { clearTimeout(_rsTimer); _rsTimer = null; }
@@ -5069,11 +5069,10 @@ async function openResendSms(id) {
   rsStop();
   _rsAccountId = id;
   _rsActivation = null;
-  _rsSid = "";
   const phone = a.phone || "";
   const cc = a.phone_country_code || "86";
   openModal(`<h3 class="font-bold mb-2"><i class="fa-solid fa-comment-sms mr-1 text-emerald-600"></i> 重新接码 · 账号 #${Number(id)}</h3>
-    <p class="text-xs text-slate-500 mb-3">使用这个账号关联的手机号重新绑定接码平台并接收登录验证码。验证通过后只更新原账号的凭证，不新增账号。</p>
+    <p class="text-xs text-slate-500 mb-3">只负责用该账号关联的手机号重新绑定接码平台并轮询短信。不会向 WorkBuddy 发送验证码，也不会自动提交验证码；请到官方 WorkBuddy 页面自行发送登录短信，再把这里收到的验证码填进去。</p>
     <label class="text-xs text-slate-500">手机号</label>
     <div class="flex gap-2 mt-1 mb-3">
       <select id="rsCountry"><option value="86">+86 中国大陆</option><option value="852">+852 中国香港</option><option value="853">+853 中国澳门</option></select>
@@ -5089,13 +5088,13 @@ async function openResendSms(id) {
     <select id="rsCard" class="w-full border rounded-lg px-3 py-2 text-sm mt-1 mb-3">
       <option value="all">不限</option><option value="physical">仅实体号</option><option value="virtual">仅虚拟号</option>
     </select>
-    <div id="rsStatus" class="text-xs mt-3 text-slate-500">选择平台后点击“开始重新接码”。</div>
+    <div id="rsStatus" class="text-xs mt-3 text-slate-500">选择平台后点击“开始轮询短信”。</div>
     <div id="rsVerifyBox" class="hidden mt-3">
-      <label class="text-xs text-slate-500">自动收到的验证码</label>
+      <label class="text-xs text-slate-500">轮询收到的验证码（复制到官方页面）</label>
       <input id="rsCode" class="w-full border rounded-lg px-3 py-2 text-sm mt-1 font-mono tracking-widest" readonly placeholder="等待验证码…" />
     </div>
     <div class="flex flex-wrap gap-2 mt-4">
-      <button id="rsStartBtn" class="px-3 py-1.5 rounded-lg btn-primary text-sm" onclick="rsStart()">开始重新接码</button>
+      <button id="rsStartBtn" class="px-3 py-1.5 rounded-lg btn-primary text-sm" onclick="rsStart()">开始轮询短信</button>
       <button id="rsReleaseBtn" class="hidden px-3 py-1.5 rounded-lg border text-sm" onclick="rsRelease(false)">释放号码</button>
       <button class="px-3 py-1.5 rounded-lg border text-sm" onclick="closeModal()">关闭</button>
     </div>`, "max-w-lg");
@@ -5116,7 +5115,7 @@ async function openResendSms(id) {
     $("#rsStartBtn").disabled = true;
   } else {
     rsFillProviderDefaults();
-    rsStatus("选择平台后点击“开始重新接码”。");
+    rsStatus("选择平台后点击“开始轮询短信”。");
   }
   sel.onchange = rsFillProviderDefaults;
 }
@@ -5142,29 +5141,10 @@ async function rsStart() {
     const j1 = await safeJson(r1);
     if (!j1.ok) throw { data: j1.data };
     rsSetActivation(j1.data.activation);
-    rsStatus("号码已重新绑定，正在发送 WorkBuddy 登录验证码…", "");
-    const r2 = await api("/api/login/start", {method:"POST", headers:{"Content-Type":"application/json"}, body:"{}"});
-    const j2 = await safeJson(r2);
-    if (!j2.ok) throw { data: j2.data };
-    _rsSid = j2.data.sid || "";
-    const r3 = await api("/api/login/send", {method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({sid:_rsSid, mobile, country_code:country, sms_token:_rsActivation.token})});
-    const j3 = await safeJson(r3);
-    if (!j3.ok) {
-      const d = j3.data && j3.data.detail;
-      if (d && d.reason === "need_captcha") {
-        const url = "/join?country=" + encodeURIComponent(country) + "&mobile=" + encodeURIComponent(mobile);
-        const box = $("#rsStatus");
-        box.className = "text-xs mt-3 text-amber-600";
-        box.innerHTML = `需要人工完成腾讯验证。 <a class="underline" target="_blank" rel="noopener" href="${esc(url)}">打开官方验证页</a>，完成后原账号会自动更新；验证后请释放号码。`;
-        return;
-      }
-      throw { data: j3.data };
-    }
-    rsStatus("验证码已发出，正在自动轮询接码平台接收情况…", "");
+    rsStatus("号码已重新绑定。请到官方 WorkBuddy 页面自行点击“获取验证码”；这里只轮询该手机号收到的短信。", "");
     $("#rsVerifyBox").classList.remove("hidden");
     $("#rsCode").value = "";
-    _rsPollUntil = Date.now() + 120000;
+    _rsPollUntil = Date.now() + 180000;
     rsPollLoop();
   } catch (e) {
     rsStatus((e.data && ((e.data.detail && (e.data.detail.message || e.data.detail)) || e.data.message)) || "重新接码失败", "err");
@@ -5174,7 +5154,7 @@ async function rsStart() {
 }
 
 async function rsPollLoop() {
-  if (!_rsActivation || !_rsSid || Date.now() > _rsPollUntil) {
+  if (!_rsActivation || Date.now() > _rsPollUntil) {
     if (_rsActivation) rsStatus("轮询超时，未收到验证码；可释放号码或稍后重试。", "err");
     return;
   }
@@ -5186,17 +5166,10 @@ async function rsPollLoop() {
     if (!ok) throw { data };
     if (data.received) {
       _rsPolling = false;
+      _rsTimer = null;
       $("#rsCode").value = data.code || "";
-      rsStatus("已收到验证码，正在验证并更新原账号…", "");
-      const rv = await api("/api/login/verify", {method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({sid:_rsSid, code:data.code, account_id:_rsAccountId})});
-      const jv = await safeJson(rv);
-      if (!jv.ok) throw { data: jv.data };
-      rsStop();
-      await rsRelease(true);
-      rsStatus("重新接码成功，原账号凭证已更新。", "ok");
-      toast("重新接码成功，原账号已更新", "ok");
-      loadAccounts();
+      rsStatus("已收到验证码。请复制到官方 WorkBuddy 页面输入；轮询已停止，使用完成后可点“释放号码”。", "ok");
+      toast("已收到短信验证码", "ok");
       return;
     }
     rsStatus("正在轮询接码平台等待验证码…" + (data.message ? "（" + data.message + "）" : ""), "");
