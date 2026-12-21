@@ -910,6 +910,26 @@ def _verify_sms_locked(sess: PhoneLoginSession, code: str) -> dict:
         accounts = obj.get("accounts") or []
         oneid_code = str(obj.get("code") or "")
 
+    if not oneid_code and not accounts:
+        # 官方 UI 的分支：/v1/auth/accounts 返回空列表（next_step=register）时，
+        # 它会调用 `POST /authz/v1/social/personal_account` 注册一个**个人账号**。
+        # 这一步只走插件登录的流程从来没有做过，所以账号名下一个"个人工作区"都没有
+        # —— 表现为 /console/accounts 403 enterprise not found、资源包为空、对话 14016。
+        # 注意：该调用同样会消耗 state_token，必须放在 accounts 之后、select_account 之前。
+        r = sess.client.post(
+            f"{OAUTH2}/authz/v1/social/personal_account",
+            json={"state_token": sess.sms_state_token},
+            headers=sess._headers({"Content-Type": "application/json",
+                                   "X-TOA-LANG": "zh-CN"}))
+        obj_reg = _upstream_json(r)
+        if obj_reg.get("errCode"):
+            # 典型的拒绝：`暂不支持使用此类号码注册`（虚拟/二次号被风控）
+            raise WbLoginError(
+                str(obj_reg.get("errMessage") or "注册个人账号失败"),
+                step="register_personal", upstream=obj_reg)
+        oneid_code = str(obj_reg.get("code") or "")
+        accounts = obj_reg.get("accounts") or accounts
+
     if not oneid_code:
         # 退路：accounts 没给 code 时，用 select_account 再试一次。
         # （只有当 accounts 因为别的原因失败、state_token 未被消耗时才可能成功）
