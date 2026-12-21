@@ -21,9 +21,10 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import httpx
+if TYPE_CHECKING:  # 只在类型检查时导入：本模块要能在没装 httpx 的环境里被单测导入
+    import httpx
 
 _logger = logging.getLogger(__name__)
 
