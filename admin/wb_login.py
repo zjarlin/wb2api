@@ -938,6 +938,20 @@ def _verify_sms_locked(sess: PhoneLoginSession, code: str) -> dict:
 
     # 11) 换取凭证
     cred = _fetch_credential(sess)
+
+    # 11.5) 官网账号初始化：register → 自动开户 → 领试用。
+    #       官方网页/客户端首次登录都会做这三步（见 admin/account_provision.py）。
+    #       缺这一步，账号名下没有任何资源包，对话会回 14016「企业尚未激活」。
+    #       失败不阻断登录，只记录结果。
+    from admin import account_provision
+    provision = account_provision.provision(
+        sess.client, base_url=HOST,
+        token=str(cred.get("accessToken") or ""),
+        uid=_jwt_sub(cred),
+        domain=str(cred.get("domain") or urllib.parse.urlparse(HOST).netloc),
+        user_agent=sess.ua or "")
+
+    # 初始化可能会补上 enterpriseId，账号信息要在之后取
     account = _fetch_account(sess, cred)
 
     built = build_credential_json(cred, account)
@@ -946,8 +960,11 @@ def _verify_sms_locked(sess: PhoneLoginSession, code: str) -> dict:
         # 自产自检失败 = 上游改了协议，必须报出来而不是把坏数据写进池子。
         raise WbLoginError(f"生成的凭证未通过自检：{check.reason}", step="selfcheck")
 
-    _logger.info("wb_login: 登录成功 sid=%s uid=%s", sess.sid[:8], check.meta.get("uid"))
-    return {"credential": built, "meta": check.meta, "raw_token": cred}
+    _logger.info("wb_login: 登录成功 sid=%s uid=%s provision=%s",
+                 sess.sid[:8], check.meta.get("uid"),
+                 {k: provision.get(k) for k in ("register", "billing_open", "trial_code")})
+    return {"credential": built, "meta": check.meta, "raw_token": cred,
+            "provision": provision}
 
 
 def build_credential_json(token: dict, account: dict) -> str:

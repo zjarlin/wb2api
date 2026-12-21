@@ -1173,6 +1173,47 @@ def health_check_account(acc_id: int, _: bool = Depends(require_admin),
     return _start_health_check([acc_id])
 
 
+@router.post("/{acc_id}/provision")
+def provision_account(acc_id: int, _: bool = Depends(require_admin),
+                      db: Session = Depends(get_db)):
+    """补跑官方的「账号初始化」三步（register → 自动开户 → 领试用）。
+
+    官网/客户端首次登录都会做这三步；只走插件登录的账号会缺这一步，
+    表现为 `/console/accounts` 403 `enterprise not found`、资源包为空、
+    对话回 `14016 企业尚未激活`。这里对**已入池**的老账号补跑一次。
+    """
+    from admin import account_provision
+
+    acc = db.get(Account, acc_id)
+    if acc is None:
+        raise HTTPException(404, "账号不存在")
+    auth = (json.loads(acc.auth_json or "{}").get("auth") or {})
+    token = str(auth.get("accessToken") or "")
+    if not token:
+        raise HTTPException(400, "账号没有 accessToken，请重新登录")
+    domain = str(acc.domain or auth.get("domain") or "www.workbuddy.cn")
+    base_url = domain if domain.startswith("http") else "https://" + domain
+
+    sess = backend.AccountSession(acc.auth_json)
+    try:
+        with sess.http_client(timeout=30) as client:
+            result = account_provision.provision(
+                client, base_url=base_url, token=token, uid=str(acc.uid or ""),
+                domain=domain, user_agent=sess.get_headers().get("User-Agent", ""))
+    finally:
+        sess.close()
+
+    # 初始化可能刚发放资源包，顺手把余额刷一次（失败不影响返回）
+    try:
+        _refresh_balance(acc, with_expiry=True)
+        db.commit()
+    except Exception as exc:  # pragma: no cover - 诊断接口
+        result["balance_error"] = str(exc)[:160]
+    result["balance_remain"] = acc.balance_remain
+    result["balance_total"] = acc.balance_total
+    return result
+
+
 @router.post("/{acc_id}/refresh")
 def refresh_account(acc_id: int, with_expiry: bool = True,
                     _: bool = Depends(require_admin), db: Session = Depends(get_db)):
