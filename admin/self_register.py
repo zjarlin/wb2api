@@ -107,7 +107,10 @@ def take_phone(provider_id: int, project_id: str = "", engine: str = "",
     if isinstance(cmap, dict) and cmap and cc not in cmap:
         raise SelfRegisterError("该接码平台不支持所选号码地区，请切换接码平台或选择平台支持的地区")
     pid = (project_id or row_provider.default_project_id or "").strip()
-    eng = (engine or row_provider.default_engine or "").strip()
+    #: 地区 → 平台引擎的映射（如 Tiger：852→14、853→20）只是校验过、从没真正用上，
+    #: 结果香港/澳门号取号时 engine 是空的，平台回的是默认池（或取不到号）。
+    mapped = cmap.get(cc) if isinstance(cmap, dict) else ""
+    eng = (engine or mapped or row_provider.default_engine or "").strip()
     card = card_type if card_type in ("physical", "virtual") else ""
     reuse = ""
     if phone:

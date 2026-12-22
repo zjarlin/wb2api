@@ -289,7 +289,10 @@ def _item(job, idx: int, opts: RegisterOptions, providers, batch_id: int,
                         got = prov.get_phone(
                             project_id=opts.project_id or prow.default_project_id,
                             project_name=opts.project_name,
-                            engine=opts.engine or prow.default_engine,
+                            engine=(opts.engine
+                                    or (prow.spec.get("country_engine_map") or {}).get(
+                                        register_env.normalize_country_code(opts.country_code))
+                                    or prow.default_engine),
                             country_code=opts.country_code,
                             #: 只有明确选「实体」「虚拟」才把诉求告诉平台；
                             #: 「不限」传空 → 模板里会被丢弃 → 平台随机给号。
